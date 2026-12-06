@@ -10,8 +10,9 @@
   const DEFAULT_SETTINGS = {
     batteryKWh: 52,           // Renault Zoe ZE50 usable capacity
     petrolCar: 'Renault Clio 1.0 TCe 90',
-    petrolLper100: 5.4,       // WLTP combined, litres per 100 km
-    petrolPrice: 1.80,        // EUR per litre
+    petrolLper100: 6.4,       // real-world average for the Clio V 1.0 TCe 90/100 (HonestJohn Real MPG 44.2 mpg)
+    petrolHistory: true,      // use monthly Irish petrol prices (AA Ireland survey) instead of one fixed price
+    petrolPrice: 1.80,        // EUR per litre, used only when petrolHistory is false
     costBeforeLog: 18,        // first charge, before the log began
     odoAtPurchase: 0,
     updatedAt: '',

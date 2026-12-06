@@ -16,8 +16,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.8.1';
+  const APP_VERSION = '1.9.0';
   const CHANGELOG = [
+    ['1.9.0', '2026-12-06', ['Petrol comparison now uses real-world data: 6.4 L/100 km, the owner-reported average for the 2019-on Clio 1.0 TCe petrol (was the 5.4 official figure)', 'Petrol cost uses the actual Irish pump price for each month since 2022 (AA Ireland survey, then the EU Weekly Oil Bulletin), not one fixed €1.80', 'The petrol line on the cost chart and the red line on the cost dial follow those prices', 'Switch back to a fixed price in Settings if you prefer']],
     ['1.8.1', '2026-12-06', ['Efficiency is now shown as km per 1% of battery everywhere (dial, trip computer, charts and tables), with the range per full charge under the dial', 'Cost dial rescaled: 0 to 15 in steps of 3, cleaner labels, petrol red line about two-thirds round']],
     ['1.8.0', '2026-12-06', ['New look: the dashboard is now an instrument cluster, with a cost dial (€ per 100 km, with the petrol red line) and an efficiency dial, needles that sweep on start-up, and a ghost marker for the previous 12 months', 'Centre display: savings against petrol, odometer, battery level after your last charge, last charge details and one message at a time for anything that needs you', 'Warning lights for eco, gaps, charges to log, sync and backup; tap one to go straight to it', 'Trip computers A (last 12 months) and B (since you started), and a price-per-kWh bar for each network', 'Dark cockpit theme throughout, with a bottom tab bar on phones']],
     ['1.7.0', '2026-12-06', ['Estimated charge times: where a start or end time is missing, the start is assumed to be 10:00 and the end is worked out from the kWh and your usual charging speed at that site (or that supplier, or all charges)', 'Use estimate for one charge, or Use all estimated times', 'Estimated times are shaded and left out of your charging speed figures']],
@@ -225,7 +226,7 @@
     const battPct = ls && ls.endPct != null ? +ls.endPct : null;
     const maxSpend = Math.max(life.spend, life.petrol) || 1;
     const [dTxt, tTxt] = clockText();
-    const p100Max = Math.max(12, Math.ceil(c.petrolPer100 * 1.4 / 3) * 3); // petrol sits about two-thirds round
+    const p100Max = Math.max(15, Math.ceil(c.petrolPer100 * 1.2 / 3) * 3);
 
     const d1 = dial({
       id: 'dC', min: 0, max: p100Max, major: 3, minor: 1, value: L.per100, ghost: P.per100, c0: '#1f8bff', c1: '#36e0c8',
@@ -308,7 +309,7 @@
       </div></div>
       <div class="charts">
         <div class="card chart"><h3>Monthly spend</h3><p>Euro spent on charging each month</p><div class="canvas"><canvas id="cSpend"></canvas></div></div>
-        <div class="card chart"><h3>Cost per 100 km, rolling 12 months</h3><p>Smoothed over the year to remove seasonal swings. Dashed: ${esc(st.petrolCar)} on petrol</p><div class="canvas"><canvas id="c100"></canvas></div>
+        <div class="card chart"><h3>Cost per 100 km, rolling 12 months</h3><p>Smoothed over the year to remove seasonal swings. Dashed: ${esc(st.petrolCar)} at ${st.petrolLper100} L/100 km and that year's Irish petrol prices</p><div class="canvas"><canvas id="c100"></canvas></div>
           <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${car}</span></div></div>
         <div class="card chart"><h3>Price paid per kWh</h3><p>Each dot is one paid charge. Free charges are left out</p><div class="canvas"><canvas id="cKWh"></canvas></div><div class="legend" id="kwhLegend"></div></div>
         <div class="card chart"><h3>Cumulative cost: EV vs petrol</h3><p>Running total against the same distance in the ${car}</p><div class="canvas"><canvas id="cCum"></canvas></div>
@@ -371,7 +372,7 @@
     const roll = months.map((m) => (m.roll12 == null ? null : +m.roll12.toFixed(2)));
     charts.push(new Chart($('#c100'), {
       type: 'line',
-      data: { labels: lab, datasets: [line('Your EV', roll, s1, { fill: 'origin', backgroundColor: fade(s1) }), line('Petrol', months.map(() => +c.petrolPer100.toFixed(2)), s2, { borderDash: [6, 4], pointHoverRadius: 0 })] },
+      data: { labels: lab, datasets: [line('Your EV', roll, s1, { fill: 'origin', backgroundColor: fade(s1) }), line('Petrol', months.map((m) => (m.petrolRoll12 == null ? null : +m.petrolRoll12.toFixed(2))), s2, { borderDash: [6, 4] })] },
       options: base('€ per 100 km', (v) => '€' + Number(v).toFixed(2)),
     }));
 
@@ -772,9 +773,12 @@
         <label>Usable battery (kWh)<input name="batteryKWh" type="number" step="0.1" value="${st.batteryKWh}"></label>
         <label>Petrol car to compare<input name="petrolCar" value="${esc(st.petrolCar)}"></label>
         <label>Its fuel use (L/100 km)<input name="petrolLper100" type="number" step="0.1" value="${st.petrolLper100}"></label>
-        <label>Petrol price (€/L)<input name="petrolPrice" type="number" step="0.01" value="${st.petrolPrice}"></label>
+        <label>Fixed petrol price (€/L)<input name="petrolPrice" type="number" step="0.01" value="${st.petrolPrice}" ${st.petrolHistory !== false ? 'disabled' : ''}></label>
         <label>Cost before the log began (€)<input name="costBeforeLog" type="number" step="0.01" value="${st.costBeforeLog}"></label>
-      </div><div class="row"><button class="btn primary">Save</button></div></form>
+      </div>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px;color:var(--text-primary)"><input type="checkbox" name="petrolHistory" ${st.petrolHistory !== false ? 'checked' : ''}> Use the actual Irish petrol price for each month (AA Ireland survey), not one fixed price</label>
+      <p class="small muted">Defaults: 6.4 L/100 km is the real-world average reported by owners of the 2019-on Clio 1.0 TCe petrol (HonestJohn Real MPG, 44.2 mpg; official WLTP is 5.2–5.4). Monthly prices: AA Ireland regular unleaded, Jan 2022 to Aug 2026; EU Weekly Oil Bulletin from Sep 2026. This month: €${(M.petrolPriceAt(new Date(), st)).toFixed(3)}/L.</p>
+      <div class="row"><button class="btn primary">Save</button></div></form>
       <h2>Import and export</h2>
       <div class="card">
         <p class="small muted" style="margin-top:0">Import adds records and never deletes. Importing the same file twice does not create duplicates.</p>
@@ -796,10 +800,11 @@
       await S.pull(); renderSettings(); toast(S.sync.state === 'ok' ? 'Synced' : S.sync.message);
     });
     $('#keyForm').addEventListener('submit', (e) => { e.preventDefault(); S.setDevice({ anthropicKey: new FormData(e.target).get('anthropicKey').trim() }); toast('Key saved on this device'); });
+    $('#carForm [name=petrolHistory]').addEventListener('change', (e) => { $('#carForm [name=petrolPrice]').disabled = e.target.checked; });
     $('#carForm').addEventListener('submit', (e) => {
       e.preventDefault(); const f = new FormData(e.target);
-      S.saveSettings({ batteryKWh: +f.get('batteryKWh'), petrolCar: f.get('petrolCar'), petrolLper100: +f.get('petrolLper100'), petrolPrice: +f.get('petrolPrice'), costBeforeLog: +f.get('costBeforeLog') });
-      toast('Saved');
+      S.saveSettings({ batteryKWh: +f.get('batteryKWh'), petrolCar: f.get('petrolCar'), petrolLper100: +f.get('petrolLper100'), petrolPrice: +(f.get('petrolPrice') ?? st.petrolPrice), petrolHistory: f.get('petrolHistory') === 'on', costBeforeLog: +f.get('costBeforeLog') });
+      toast('Saved'); renderSettings();
     });
     $('#impJson').addEventListener('change', async (e) => {
       const file = e.target.files[0]; if (!file) return;
@@ -828,7 +833,13 @@
     const b = document.querySelector('#nav [data-v="gaps"]');
     b.innerHTML = svgI('gaps') + '<span>Gaps</span>' + (n ? `<span class="badge">${n}</span>` : '');
   }
+  // v1.9.0: move settings still on the old guessed defaults (5.4 L/100 km, one fixed €1.80) to real-world figures.
+  function migrateSettings() {
+    const raw = S.data.settings;
+    if (raw && raw.petrolHistory === undefined && +raw.petrolLper100 === 5.4) S.saveSettings({ petrolLper100: 6.4, petrolHistory: true });
+  }
   function render() {
+    migrateSettings();
     BATT = +S.settings().batteryKWh || 52;
     renderSync(); renderBadge();
     if (view === 'dash') renderDash();

@@ -93,6 +93,48 @@
     return t;
   }
 
+  // Irish petrol (regular unleaded) prices, cent per litre, monthly.
+  // Jan 2022 - Aug 2026: AA Ireland fuel price survey (theaa.ie, AA_Fuel_Prices_Latest-Aug2026.pdf).
+  // Sep - Nov 2026: European Commission Weekly Oil Bulletin, Euro 95 Ireland (via fuel-prices.eu). Later months repeat the latest value.
+  const PETROL_IE = {
+    '2022-01': 175.5, '2022-02': 177.3, '2022-03': 182.4, '2022-04': 180.9, '2022-05': 191.9, '2022-06': 213.2,
+    '2022-07': 200.3, '2022-08': 186.9, '2022-09': 183.9, '2022-10': 183.3, '2022-11': 177.3, '2022-12': 160.0,
+    '2023-01': 175.5, '2023-02': 165.9, '2023-03': 158.9, '2023-04': 165.08, '2023-05': 157.18, '2023-06': 164.76,
+    '2023-07': 165.35, '2023-08': 170.4, '2023-09': 185.1, '2023-10': 183.2, '2023-11': 180.0, '2023-12': 172.0,
+    '2024-01': 168.2, '2024-02': 171.0, '2024-03': 162.83, '2024-04': 184.9, '2024-05': 183.02, '2024-06': 178.83,
+    '2024-07': 179.95, '2024-08': 181.1, '2024-09': 173.98, '2024-10': 171.52, '2024-11': 173.41, '2024-12': 174.42,
+    '2025-01': 176.0, '2025-02': 180.02, '2025-03': 180.56, '2025-04': 180.03, '2025-05': 176.0, '2025-06': 177.0,
+    '2025-07': 172.78, '2025-08': 169.66, '2025-09': 170.0, '2025-10': 172.0, '2025-11': 174.0, '2025-12': 174.0,
+    '2026-01': 170.0, '2026-02': 173.0, '2026-03': 181.0, '2026-04': 191.0, '2026-05': 182.0, '2026-06': 184.0,
+    '2026-07': 175.3, '2026-08': 183.66, '2026-09': 197.0, '2026-10': 198.0, '2026-11': 195.5,
+  };
+  const PETROL_KEYS = Object.keys(PETROL_IE).sort();
+  // EUR per litre for the month containing date d.
+  function petrolPriceAt(d, settings) {
+    if (settings.petrolHistory === false) return settings.petrolPrice;
+    let k = monthKey(d);
+    if (k < PETROL_KEYS[0]) k = PETROL_KEYS[0];
+    if (k > PETROL_KEYS[PETROL_KEYS.length - 1]) k = PETROL_KEYS[PETROL_KEYS.length - 1];
+    return PETROL_IE[k] / 100;
+  }
+  // Petrol cost of the distance driven between from and to, month by month at that month's price.
+  function petrolBetween(pts, from, to, settings) {
+    if (!pts.length) return 0;
+    const start = new Date(Math.max(+from, pts[0][0])), end = new Date(Math.min(+to, Math.max(pts[pts.length - 1][0], +start)));
+    let total = 0;
+    for (let m = new Date(start.getFullYear(), start.getMonth(), 1); m < end; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
+      const a = Math.max(+m, +start), b = Math.min(+new Date(m.getFullYear(), m.getMonth() + 1, 1), +end);
+      const km = (interp(pts, b) ?? 0) - (interp(pts, a) ?? 0);
+      if (km > 0) total += km * settings.petrolLper100 / 100 * petrolPriceAt(m, settings);
+    }
+    return total;
+  }
+  function avgPetrolPrice(from, to, settings) {
+    const v = [];
+    for (let m = new Date(from.getFullYear(), from.getMonth(), 1); m < to; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) v.push(petrolPriceAt(m, settings));
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : petrolPriceAt(to, settings);
+  }
+
   function windowStats(rows, pts, from, to, settings) {
     const spend = sumWhere(rows, from, to, (r) => r.cost);
     const kWh = sumWhere(rows, from, to, (r) => r.kWh);
@@ -109,7 +151,7 @@
       per100: km > 50 ? spend / km * 100 : null,
       kmPerKWh: effE > 0 ? effKm / effE : null,
       perCharge: n ? spend / n : null,
-      petrol: km * settings.petrolLper100 / 100 * settings.petrolPrice,
+      petrol: petrolBetween(pts, from, to, settings),
     };
   }
 
@@ -132,7 +174,8 @@
     life.spend += settings.costBeforeLog || 0;
     life.km = lastOdo - (settings.odoAtPurchase || 0);
     life.per100 = life.km > 0 ? life.spend / life.km * 100 : null;
-    life.petrol = life.km * settings.petrolLper100 / 100 * settings.petrolPrice;
+    const preKm = Math.max(0, (firstOdo ?? 0) - (settings.odoAtPurchase || 0));
+    life.petrol = petrolBetween(pts, new Date(0), new Date(+now + DAY), settings) + preKm * settings.petrolLper100 / 100 * petrolPriceAt(first, settings);
 
     // Monthly series
     const months = [];
@@ -147,6 +190,7 @@
       if (i < 11) { m.roll12 = null; return; }
       const from = months[i - 11].date, to = addMonths(m.date, 1);
       m.roll12 = windowStats(rows, pts, from, to > now ? now : to, settings).per100;
+      m.petrolRoll12 = settings.petrolLper100 * avgPetrolPrice(from, to > now ? now : to, settings);
     });
     // Cumulative EV vs petrol
     let ce = settings.costBeforeLog || 0, cp = 0;
@@ -178,7 +222,7 @@
     const suppliers = Object.values(sup).map((o) => ({ ...o, perKWh: o.paidKWh ? o.spend / o.paidKWh : null }))
       .sort((a, b) => b.spend - a.spend);
 
-    return { rows, pts, first, last, lastOdo, firstOdo, last12, prev12, life, months, years, season, suppliers, petrolPer100: settings.petrolLper100 * settings.petrolPrice };
+    return { rows, pts, first, last, lastOdo, firstOdo, last12, prev12, life, months, years, season, suppliers, petrolPer100: settings.petrolLper100 * avgPetrolPrice(y1, now, settings), petrolPriceNow: petrolPriceAt(now, settings) };
   }
 
   // ---------- Gap finder ----------
@@ -469,6 +513,6 @@
     };
   }
 
-  const api = { classify, classifyAll, findMatch, findDuplicates, mergeDuplicate, canonicalSupplier, canonicalLocation, sanity, normaliseRead, toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
+  const api = { petrolPriceAt, PETROL_IE, classify, classifyAll, findMatch, findDuplicates, mergeDuplicate, canonicalSupplier, canonicalLocation, sanity, normaliseRead, toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.EVMetrics = api;
 })(typeof window !== 'undefined' ? window : globalThis);
