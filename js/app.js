@@ -340,7 +340,7 @@
     const from = dashRange === '1y' ? new Date(now.getFullYear() - 1, now.getMonth() + 1, 1) : dashRange === '3y' ? new Date(now.getFullYear() - 3, now.getMonth() + 1, 1) : new Date(0);
     const months = c.months.filter((m) => m.date >= from);
     const lab = months.map((m) => MONTHS[m.date.getMonth()] + ' ' + String(m.date.getFullYear()).slice(2));
-    const s1 = css('--series-1'), s2 = css('--series-2'), s3 = css('--series-3'), grid = css('--grid'), ink2 = css('--text-secondary'), surf = css('--surface-1');
+    const s1 = css('--series-1') || '#338ced', s2 = css('--series-2') || '#e76624', s3 = css('--series-3') || '#00a888', grid = css('--grid'), ink2 = css('--text-secondary'), surf = css('--surface-1');
     Chart.defaults.color = ink2;
     Chart.defaults.borderColor = grid;
     Object.assign(Chart.defaults.plugins.tooltip, { backgroundColor: 'rgba(12,16,22,.96)', borderColor: 'rgba(255,255,255,.14)', borderWidth: 1, padding: 10, cornerRadius: 10, titleColor: '#e9eef3', bodyColor: '#c9d2dc', titleFont: { family: 'Saira SC', weight: '600', size: 13 }, bodyFont: { family: 'Saira SC', size: 12 }, boxPadding: 4 });
