@@ -272,7 +272,7 @@
     el.innerHTML = `
       <div class="card">
         <h2>From your charging app</h2>
-        <p class="muted small">Take a screenshot of the session receipt or history screen in ESB, EZO, GoCharge or Applegreen, then choose it here. You can pick several at once. You'll check every figure before it's saved.</p>
+        <p class="muted small">Take a screenshot of the session receipt or history screen in ESB, EZO, GoCharge or Applegreen, then choose it here. Long scrolling screenshots of your whole history work best. You can pick several at once, and you'll check every figure before anything is saved.</p>
         <label class="btn primary big" style="text-align:center">Choose screenshots<input id="shots" type="file" accept="image/*" multiple hidden></label>
         <div id="readStatus" class="preview"></div>
       </div>
@@ -303,38 +303,52 @@
     });
     renderReview();
   }
-  // Match a read session to an existing one: same day and same (or blank) supplier.
-  function matchExisting(p) {
-    if (!p.start) return null;
-    const day = p.start.slice(0, 10);
-    return S.sessions().find((s) => s.start && s.start.slice(0, 10) === day && (!s.supplier || !p.supplier || s.supplier === p.supplier)) || null;
-  }
+  // Review list for sessions read from screenshots: each is classified against stored charges.
+  const FIELD_LABEL = { supplier: 'supplier', location: 'location', start: 'date', time: 'start time', end: 'end time', kWh: 'kWh', cost: 'cost', startPct: 'start %', endPct: 'end %' };
   function renderReview() {
     const box = $('#review'); if (!box) return;
-    box.innerHTML = '';
-    pending.forEach((p) => {
-      const match = matchExisting(p);
-      const rec = {};
-      for (const k of ['supplier', 'location', 'start', 'end', 'kWh', 'cost', 'startPct', 'endPct']) if (p[k] != null) rec[k] = p[k];
-      let base, title;
-      if (match) {
-        base = { ...match };
-        // Fill blanks and replace estimates; never overwrite real figures without the user seeing them.
-        const est = new Set(match.estimated || []);
-        for (const k in rec) if (base[k] == null || est.has(k) || (k === 'start' && base.start.length === 10)) { base[k] = rec[k]; est.delete(k); }
-        base.estimated = [...est];
-        title = `Matches your ${fmtDate(match.start)} charge${match.supplier ? ' at ' + esc(match.supplier) : ''}: blanks filled in`;
-      } else {
-        const last = M.ordered(S.sessions()).filter((s) => s.start).pop() || {};
-        base = rec; title = 'New charge';
-        if (!base.supplier && last.supplier) base.supplier = last.supplier;
-      }
-      if (p.note || p.confidence !== 'high') base.notes = [base.notes, p.note, p.confidence !== 'high' ? `Read from screenshot (${p.confidence} confidence)` : ''].filter(Boolean).join('. ');
-      const wrap = document.createElement('div');
-      wrap.innerHTML = sessionForm(base, { title, saveLabel: match ? 'Update charge' : 'Save charge', cancel: true, noDelete: true });
-      box.appendChild(wrap);
-      wireForm($('form', wrap), match || null, () => { pending = pending.filter((x) => x._key !== p._key); renderReview(); });
-      if (!match) { const f = $('form', wrap); f.dataset.id = ''; }
+    if (!pending.length) { box.innerHTML = ''; return; }
+    const items = pending.map((p) => ({ p, c: M.classify(S.data.sessions, p) }));
+    const order = { fill: 0, new: 1, differs: 2, same: 3 };
+    items.sort((a, b) => order[a.c.status] - order[b.c.status] || (b.p.start || '').localeCompare(a.p.start || ''));
+    const count = (st) => items.filter((x) => x.c.status === st).length;
+    const badge = { fill: '<span class="tag fill">Fills gaps</span>', new: '<span class="tag new">New</span>', differs: '<span class="tag diff">Differs</span>', same: '<span class="tag same">Already recorded</span>' };
+    const fmtVal = (k, v) => (k === 'cost' ? eur(+v) : k === 'kWh' ? n1(+v, 2) + ' kWh' : k === 'start' || k === 'end' ? fmtDate(v) + ' ' + fmtTime(v) : esc(v));
+    box.innerHTML = `<div class="card">
+      <h2 style="margin-top:0">Check before saving</h2>
+      <p class="small muted" style="margin-top:0">${[['fill', 'fill gaps in charges you already have'], ['new', 'are new'], ['differs', 'differ from what you recorded'], ['same', 'are already recorded']].filter(([k]) => count(k)).map(([k, t]) => `${count(k)} ${t}`).join(', ')}. Ticked rows will be saved. Where a figure differs, the app's value replaces yours only if you tick it.</p>
+      <div class="scroll"><table class="review"><thead><tr><th></th><th>Date</th><th>Status</th><th>kWh</th><th>Cost</th><th>Detail</th></tr></thead><tbody>
+      ${items.map((x, i) => {
+        const p = x.p, c = x.c;
+        const detail = c.status === 'fill' ? 'Adds ' + c.filled.map((f) => FIELD_LABEL[f] || f).join(', ')
+          : c.status === 'differs' ? c.diffs.map((d) => `${FIELD_LABEL[d.field] || d.field}: yours ${fmtVal(d.field, d.have)}, app ${fmtVal(d.field, d.read)}`).join('; ')
+          : c.status === 'new' ? esc([p.location, p.confidence !== 'high' ? p.confidence + ' confidence' : '', p.note].filter(Boolean).join(' · '))
+          : '';
+        return `<tr><td><input type="checkbox" data-i="${i}" ${c.status === 'fill' || c.status === 'new' ? 'checked' : ''} ${c.status === 'same' ? 'disabled' : ''} style="width:auto;margin:0"></td>
+          <td>${fmtDate(p.start)} <span class="muted">${fmtTime(p.start)}</span><div class="muted small">${esc(p.supplier || '')}</div></td><td>${badge[c.status]}</td>
+          <td>${n1(p.kWh, 2)}</td><td>${p.cost == null ? '–' : eur(p.cost)}</td><td class="detail">${detail}</td></tr>`;
+      }).join('')}
+      </tbody></table></div>
+      <div class="row"><button class="btn primary" id="saveRead">Save ticked</button><button class="btn" id="dropRead">Discard all</button></div>
+      <p class="small muted">New charges have no odometer or battery %. The Gaps page will estimate the odometer from readings either side; add the battery % if you have it.</p>
+    </div>`;
+    $('#dropRead').addEventListener('click', () => { pending = []; $('#readStatus').textContent = ''; renderReview(); });
+    $('#saveRead').addEventListener('click', () => {
+      let saved = 0;
+      items.forEach((x, i) => {
+        const cb = $(`input[data-i="${i}"]`, box);
+        const c = x.c;
+        if (cb && cb.checked) {
+          let rec = c.merged;
+          if (c.status === 'differs') { rec = { ...c.merged }; c.diffs.forEach((d) => (rec[d.field] = d.read)); }
+          S.upsertSession(rec); saved++;
+        } else if (c.match && c.merged.extId && !c.match.extId) {
+          S.upsertSession({ ...c.match, extId: c.merged.extId }); // remember the app's ID so a re-import matches exactly
+        }
+      });
+      pending = []; $('#readStatus').textContent = '';
+      toast(`Saved ${saved} charge${saved === 1 ? '' : 's'}`);
+      renderAdd();
     });
   }
 

@@ -245,6 +245,67 @@
     return { gaps, perPct, unlogged, daysSinceLast };
   }
 
+
+  // ---------- Matching imported sessions ----------
+  // Compare a session read from an app against what is stored.
+  // Returns { status: 'same' | 'fill' | 'differs' | 'new', match, merged, filled: [], diffs: [{field, have, read}] }
+  const CMP = ['supplier', 'location', 'start', 'end', 'kWh', 'cost', 'startPct', 'endPct'];
+  function sameValue(k, a, b) {
+    if (k === 'kWh') return Math.abs(a - b) < 0.05;
+    if (k === 'cost') return Math.abs(a - b) < 0.015;
+    if (k === 'start' || k === 'end') {
+      const da = toDate(a), db = toDate(b);
+      if (!da || !db) return false;
+      if (a.length === 10 || b.length === 10) return a.slice(0, 10) === b.slice(0, 10);
+      return Math.abs(da - db) <= 90 * 60000; // app clocks and hand-typed times differ a little
+    }
+    if (k === 'location') return true; // free text, never worth flagging
+    if (k === 'supplier') return String(a).toLowerCase().replace(/[^a-z]/g, '').slice(0, 5) === String(b).toLowerCase().replace(/[^a-z]/g, '').slice(0, 5);
+    return a === b;
+  }
+  function findMatch(sessions, p) {
+    const live = sessions.filter((s) => !s.deleted);
+    if (p.extId) {
+      const byId = live.find((s) => s.extId === String(p.extId) && (!p.supplier || !s.supplier || sameValue('supplier', s.supplier, p.supplier)));
+      if (byId) return byId;
+    }
+    const pd = toDate(p.start);
+    if (!pd) return null;
+    const day = p.start.slice(0, 10);
+    const supOk = (s) => !s.supplier || !p.supplier || sameValue('supplier', s.supplier, p.supplier);
+    const sameDay = live.filter((s) => s.start && s.start.slice(0, 10) === day && supOk(s));
+    if (sameDay.length === 1) return sameDay[0];
+    if (sameDay.length > 1) {
+      // Pick the closest by kWh, then by time
+      return sameDay.sort((a, b) => (Math.abs((a.kWh ?? 1e9) - (p.kWh ?? 0)) - Math.abs((b.kWh ?? 1e9) - (p.kWh ?? 0))) || Math.abs(toDate(a.start) - pd) - Math.abs(toDate(b.start) - pd))[0];
+    }
+    // A charge logged a day or two out, with the same energy
+    if (p.kWh != null) {
+      const near = live.find((s) => s.start && Math.abs(toDate(s.start) - pd) <= 2 * DAY && s.kWh != null && Math.abs(s.kWh - p.kWh) < 0.1 && supOk(s));
+      if (near) return near;
+    }
+    return null;
+  }
+  function classify(sessions, p) {
+    const match = findMatch(sessions, p);
+    const read = {};
+    for (const k of CMP) if (p[k] != null && p[k] !== '') read[k] = p[k];
+    if (p.extId) read.extId = String(p.extId);
+    if (!match) return { status: 'new', match: null, merged: { ...read, source: 'screenshot' }, filled: [], diffs: [] };
+    const est = new Set(match.estimated || []);
+    const merged = { ...match }, filled = [], diffs = [];
+    for (const k of Object.keys(read)) {
+      const have = match[k];
+      if (k === 'extId') { if (!have) merged.extId = read.extId; continue; }
+      if (have == null || have === '' || est.has(k)) { merged[k] = read[k]; filled.push(k); est.delete(k); continue; }
+      if (k === 'start' && have.length === 10 && read.start.length > 10 && sameValue('start', have, read.start)) { merged.start = read.start; filled.push('time'); continue; }
+      if (!sameValue(k, have, read[k])) diffs.push({ field: k, have, read: read[k] });
+    }
+    if (est.size) merged.estimated = [...est]; else delete merged.estimated;
+    const status = diffs.length ? 'differs' : filled.filter((f) => f !== 'location').length ? 'fill' : 'same';
+    return { status, match, merged, filled, diffs };
+  }
+
   // ---------- Merge (sync) ----------
   // Union by id; newer updatedAt wins. Deleted records are kept as tombstones.
   function mergeLists(a, b) {
@@ -264,6 +325,6 @@
     };
   }
 
-  const api = { toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
+  const api = { classify, findMatch, toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.EVMetrics = api;
 })(typeof window !== 'undefined' ? window : globalThis);
