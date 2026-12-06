@@ -6,6 +6,7 @@
   const eur = (v, dp = 2) => (v == null ? '–' : (v < 0 ? '−' : '') + '€' + Math.abs(v).toLocaleString('en-IE', { minimumFractionDigits: dp, maximumFractionDigits: dp }));
   const n0 = (v) => (v == null ? '–' : Math.round(v).toLocaleString('en-IE'));
   const n1 = (v, dp = 1) => (v == null ? '–' : v.toLocaleString('en-IE', { minimumFractionDigits: dp, maximumFractionDigits: dp }));
+  const CAT = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263']; // validated dark categorical order
   let BATT = 52; // set from settings on each render; km per 1% = km/kWh × battery/100
   const pp = (v) => (v == null ? null : v * BATT / 100);
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -16,8 +17,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.9.0';
+  const APP_VERSION = '1.10.0';
   const CHANGELOG = [
+    ['1.10.0', '2026-12-06', ['Battery health: state-of-health estimate from the energy a full charge takes now against your first year, with a trend chart', 'Efficiency year on year: one line per year, month by month, to spot a battery losing capacity', 'Range by season, year on year: km per full charge in winter, spring, summer and autumn']],
     ['1.9.0', '2026-12-06', ['Petrol comparison now uses real-world data: 6.4 L/100 km, the owner-reported average for the 2019-on Clio 1.0 TCe petrol (was the 5.4 official figure)', 'Petrol cost uses the actual Irish pump price for each month since 2022 (AA Ireland survey, then the EU Weekly Oil Bulletin), not one fixed €1.80', 'The petrol line on the cost chart and the red line on the cost dial follow those prices', 'Switch back to a fixed price in Settings if you prefer']],
     ['1.8.1', '2026-12-06', ['Efficiency is now shown as km per 1% of battery everywhere (dial, trip computer, charts and tables), with the range per full charge under the dial', 'Cost dial rescaled: 0 to 15 in steps of 3, cleaner labels, petrol red line about two-thirds round']],
     ['1.8.0', '2026-12-06', ['New look: the dashboard is now an instrument cluster, with a cost dial (€ per 100 km, with the petrol red line) and an efficiency dial, needles that sweep on start-up, and a ghost marker for the previous 12 months', 'Centre display: savings against petrol, odometer, battery level after your last charge, last charge details and one message at a time for anything that needs you', 'Warning lights for eco, gaps, charges to log, sync and backup; tap one to go straight to it', 'Trip computers A (last 12 months) and B (since you started), and a price-per-kWh bar for each network', 'Dark cockpit theme throughout, with a bottom tab bar on phones']],
@@ -203,6 +205,7 @@
       return;
     }
     const c = M.compute(data, st);
+    const bh = M.batteryHealth(c.rows);
     const g = M.findGaps(data, st);
     const L = c.last12, P = c.prev12, life = c.life;
     const car = esc(st.petrolCar.split(' ').slice(0, 2).join(' '));
@@ -300,6 +303,19 @@
         </div></div>
       </div>
 
+      <h2>Battery health</h2>
+      ${bh.enough ? `<div class="card health">
+        <div class="hl">
+          <div class="lab">State of health · estimate</div>
+          <div class="soh ${bh.soh != null && bh.soh < 0.9 ? 'warn' : ''}">${bh.soh == null ? '–' : Math.round(bh.soh * 100) + '<small>%</small>'}</div>
+          <div class="sohbar"><i style="width:${bh.soh == null ? 0 : Math.min(100, bh.soh * 100).toFixed(0)}%"></i><b style="left:70%" title="70%: typical warranty threshold"></b></div>
+          <p class="small">A full charge (0 to 100%) now takes <b>${n1(bh.current)} kWh</b> from the charger, against <b>${n1(bh.baseline)} kWh</b> in your first year. As a battery ages, 100% holds less, so this number falls.</p>
+          <p class="small muted">Median of ${bh.nRecent} charges in the last 12 months that added 30% or more, compared with ${bh.nBase} in your first year. Single charges vary by about ±${Math.round(bh.noisePct * 100)}% (charger losses, cold weather), so read the trend line, not single dots. Changes under about 2% are within that noise.</p>
+        </div>
+        <div class="hc"><div class="canvas"><canvas id="cHealth"></canvas></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>12-month median</span><span><i style="background:rgba(201,210,220,.5)"></i>Single charge</span><span><i style="background:var(--text-dim)"></i>First year</span></div></div>
+      </div>` : '<div class="card small muted">Battery health needs at least 8 charges with battery % at start and end.</div>'}
+
       <h2>Price per kWh by network</h2>
       <div class="card"><div class="ladder">${ladder}</div>
         <p class="small muted" style="margin:12px 0 0">Average price paid, all time. The white marker is your 12-month average (${eur(L.perKWh, 3)}).</p></div>
@@ -314,7 +330,8 @@
         <div class="card chart"><h3>Price paid per kWh</h3><p>Each dot is one paid charge. Free charges are left out</p><div class="canvas"><canvas id="cKWh"></canvas></div><div class="legend" id="kwhLegend"></div></div>
         <div class="card chart"><h3>Cumulative cost: EV vs petrol</h3><p>Running total against the same distance in the ${car}</p><div class="canvas"><canvas id="cCum"></canvas></div>
           <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${car}</span></div></div>
-        <div class="card chart"><h3>Efficiency by month of year</h3><p>Average km per 1% of battery, all years combined. Winter cuts range</p><div class="canvas"><canvas id="cSeason"></canvas></div></div>
+        <div class="card chart"><h3>Efficiency year on year</h3><p>km per 1% of battery, month by month, one line per year. A battery that is losing capacity shows each year's line sitting lower than the last for the same months</p><div class="canvas"><canvas id="cYoY"></canvas></div><div class="legend" id="yoyLegend"></div></div>
+        <div class="card chart"><h3>Range by season, year on year</h3><p>km per full charge in each season (winter is Dec to Feb, counted with the following year)</p><div class="canvas"><canvas id="cSeason"></canvas></div><div class="legend" id="seasonLegend"></div></div>
         <div class="card chart"><h3>Spend by supplier</h3><p>All-time euro spent with each network</p><div class="canvas"><canvas id="cSup"></canvas></div></div>
       </div>
       <h2>Year by year</h2>
@@ -402,11 +419,48 @@
       options: base('€', (v) => '€' + Math.round(v).toLocaleString('en-IE')),
     }));
 
+    // Efficiency year on year: one line per year (last 5 years), newest drawn thickest
+    const yoy = M.effByYearMonth(c.rows).slice(-5);
+    const yoyOpts = base('km per 1%', (v) => Number(v).toFixed(1));
+    yoyOpts.scales.y.beginAtZero = false;
+    yoyOpts.plugins.tooltip.callbacks.label = (ctx) => ` ${ctx.dataset.label}: ${ctx.parsed.y.toFixed(2)} km per 1% (≈${Math.round(ctx.parsed.y * 100)} km range)`;
+    charts.push(new Chart($('#cYoY'), {
+      type: 'line',
+      data: { labels: MONTHS, datasets: yoy.map((y, i) => line(String(y.year), y.months.map((v) => (v == null ? null : +pp(v).toFixed(2))), CAT[i], { borderWidth: i === yoy.length - 1 ? 3 : 2, pointRadius: 3, pointBackgroundColor: CAT[i], pointBorderColor: surf, pointBorderWidth: 2, spanGaps: false })) },
+      options: yoyOpts,
+    }));
+    $('#yoyLegend').innerHTML = yoy.map((y, i) => `<span><i style="background:${CAT[i]}"></i>${y.year}</span>`).join('');
+
+    // Range by season, year on year
+    const sy = M.seasonsByYear(c.rows);
+    const sOpts = base('km', (v) => Math.round(v) + ' km');
+    sOpts.plugins.tooltip.callbacks.label = (ctx) => ` ${ctx.dataset.label}: ${Math.round(ctx.parsed.y)} km per full charge`;
     charts.push(new Chart($('#cSeason'), {
       type: 'bar',
-      data: { labels: MONTHS, datasets: [{ label: 'km per 1%', data: c.season.map((s) => (s.kmPerKWh == null ? null : +pp(s.kmPerKWh).toFixed(2))), backgroundColor: barGrad(s1), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 22 }] },
-      options: base('km per 1%', (v) => Number(v).toFixed(1)),
+      data: { labels: sy.map((y) => String(y.year)), datasets: M.SEASONS.map((name, i) => ({ label: name, data: sy.map((y) => (y.seasons[i] ? Math.round(pp(y.seasons[i].kmPerKWh) * 100) : null)), backgroundColor: CAT[i], borderColor: surf, borderWidth: { left: 1, right: 1 }, borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 18 })) },
+      options: sOpts,
     }));
+    $('#seasonLegend').innerHTML = M.SEASONS.map((n, i) => `<span><i style="background:${CAT[i]}"></i>${n}</span>`).join('');
+
+    // Battery health: each charge's energy for 0-100%, the rolling 12-month median, and the first-year baseline
+    const bh = M.batteryHealth(c.rows);
+    if (bh.enough && $('#cHealth')) {
+      const hOpts = base('kWh', (v) => Number(v).toFixed(0) + ' kWh');
+      hOpts.interaction = { mode: 'nearest', intersect: false };
+      hOpts.scales.x = { type: 'linear', grid: { display: false }, ticks: { maxTicksLimit: innerWidth < 600 ? 4 : 7, callback: (v) => { const d = new Date(v); return MONTHS[d.getMonth()] + ' ' + String(d.getFullYear()).slice(2); } } };
+      hOpts.scales.y.beginAtZero = false; hOpts.scales.y.suggestedMin = bh.baseline * 0.85; hOpts.scales.y.suggestedMax = bh.baseline * 1.12;
+      hOpts.plugins.tooltip.callbacks = { title: (it) => fmtDate(new Date(it[0].parsed.x).toISOString()), label: (ctx) => ` ${ctx.dataset.label}: ${ctx.parsed.y.toFixed(1)} kWh for 0–100%` };
+      const x0 = +bh.pts[0].date, x1 = +bh.pts[bh.pts.length - 1].date;
+      charts.push(new Chart($('#cHealth'), {
+        type: 'scatter',
+        data: { datasets: [
+          { type: 'line', label: '12-month median', data: bh.trend.map((p) => ({ x: +p.date, y: +p.value.toFixed(2) })), borderColor: s1, backgroundColor: s1, borderWidth: 3, pointRadius: 0, tension: 0.3 },
+          { type: 'line', label: 'First year', data: [{ x: x0, y: bh.baseline }, { x: x1, y: bh.baseline }], borderColor: ink2, borderDash: [5, 5], borderWidth: 1.5, pointRadius: 0 },
+          { label: 'Single charge', data: bh.pts.map((p) => ({ x: +p.date, y: +p.full.toFixed(2) })), backgroundColor: 'rgba(201,210,220,.35)', borderColor: 'transparent', pointRadius: 3, pointHoverRadius: 5 },
+        ] },
+        options: hOpts,
+      }));
+    }
 
     const sup = c.suppliers.filter((s) => s.spend > 0);
     const supChart = base('€', (v) => '€' + Math.round(v).toLocaleString('en-IE'));

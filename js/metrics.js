@@ -225,6 +225,57 @@
     return { rows, pts, first, last, lastOdo, firstOdo, last12, prev12, life, months, years, season, suppliers, petrolPer100: settings.petrolLper100 * avgPetrolPrice(y1, now, settings), petrolPriceNow: petrolPriceAt(now, settings) };
   }
 
+
+  // ---------- Battery health ----------
+  // Energy the charger delivers for 0-100% of the battery, from charges that added at least 30%.
+  // As the battery ages, 100% holds less, so this figure falls. Compared with your first 12 months.
+  function batteryHealth(rows, now) {
+    now = now || new Date();
+    const pts = rows.filter((r) => r.date && r.kWh > 3 && num(r.s.startPct) != null && num(r.s.endPct) != null && r.s.endPct - r.s.startPct >= 30
+      && !(r.s.estimated || []).includes('kWh'))
+      .map((r) => ({ date: r.date, full: r.kWh / (r.s.endPct - r.s.startPct) * 100, supplier: r.s.supplier || 'Unknown' }))
+      .filter((p) => p.full > 30 && p.full < 80);
+    if (pts.length < 8) return { pts, enough: false };
+    const t0 = +pts[0].date;
+    const base = pts.filter((p) => +p.date < t0 + 365 * DAY);
+    const recent = pts.filter((p) => +p.date >= +now - 365 * DAY);
+    const baseline = median(base.map((p) => p.full));
+    const current = recent.length >= 4 ? median(recent.map((p) => p.full)) : null;
+    // Rolling 12-month median, month by month
+    const trend = [];
+    for (let m = new Date(pts[0].date.getFullYear(), pts[0].date.getMonth() + 11, 1); m <= now; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
+      const to = new Date(m.getFullYear(), m.getMonth() + 1, 1), from = new Date(+to - 365 * DAY);
+      const w = pts.filter((p) => p.date >= from && p.date < to).map((p) => p.full);
+      if (w.length >= 4) trend.push({ date: m, value: median(w), n: w.length });
+    }
+    // Typical spread of single readings, to say how small a change can be seen
+    const dev = median(pts.map((p) => Math.abs(p.full - baseline)));
+    return { pts, enough: true, baseline, current, soh: current ? current / baseline : null, nBase: base.length, nRecent: recent.length, trend, noisePct: dev / baseline };
+  }
+
+  // Efficiency (km per kWh) for each calendar month of each year, and range by season and year.
+  function effByYearMonth(rows) {
+    const out = {};
+    for (const r of rows) if (r.date && r.kmPerKWh != null) {
+      const y = r.date.getFullYear(), m = r.date.getMonth();
+      const o = (out[y] = out[y] || Array.from({ length: 12 }, () => ({ km: 0, e: 0 })));
+      o[m].km += r.km; o[m].e += r.km / r.kmPerKWh;
+    }
+    const years = Object.keys(out).map(Number).sort();
+    return years.map((y) => ({ year: y, months: out[y].map((b) => (b.e ? b.km / b.e : null)) }));
+  }
+  const SEASONS = ['Winter', 'Spring', 'Summer', 'Autumn']; // Dec-Feb, Mar-May, Jun-Aug, Sep-Nov
+  function seasonOf(d) { const m = d.getMonth(); return m === 11 || m < 2 ? 0 : m < 5 ? 1 : m < 8 ? 2 : 3; }
+  function seasonsByYear(rows) {
+    const out = {};
+    for (const r of rows) if (r.date && r.kmPerKWh != null) {
+      const s = seasonOf(r.date), y = r.date.getMonth() === 11 ? r.date.getFullYear() + 1 : r.date.getFullYear(); // December counts with the following winter
+      const o = (out[y] = out[y] || Array.from({ length: 4 }, () => ({ km: 0, e: 0, n: 0 })));
+      o[s].km += r.km; o[s].e += r.km / r.kmPerKWh; o[s].n++;
+    }
+    return Object.keys(out).map(Number).sort().map((y) => ({ year: y, seasons: out[y].map((b) => (b.n >= 2 && b.e ? { kmPerKWh: b.km / b.e, km: b.km, n: b.n } : null)) }));
+  }
+
   // ---------- Gap finder ----------
   // Grid kWh per 1% of battery, learned from complete sessions.
   function kWhPerPct(rows) {
@@ -513,6 +564,6 @@
     };
   }
 
-  const api = { petrolPriceAt, PETROL_IE, classify, classifyAll, findMatch, findDuplicates, mergeDuplicate, canonicalSupplier, canonicalLocation, sanity, normaliseRead, toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
+  const api = { batteryHealth, effByYearMonth, seasonsByYear, SEASONS, petrolPriceAt, PETROL_IE, classify, classifyAll, findMatch, findDuplicates, mergeDuplicate, canonicalSupplier, canonicalLocation, sanity, normaliseRead, toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.EVMetrics = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -222,3 +222,16 @@ details summary { cursor: pointer; font-weight: 600; }
   .cl-grid .mid { grid-column: 1 / -1; order: 3; }
 }
 @media (prefers-reduced-motion: reduce) { .dial .needle, .dial .fill, .vs .t i, section.view.on { transition: none !important; animation: none !important; } }
+
+/* Battery health */
+.health { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 20px; align-items: center; }
+.health .lab { font: 500 11px var(--num); letter-spacing: .16em; text-transform: uppercase; color: var(--text-secondary); }
+.health .soh { font: 600 64px/1 var(--num); color: #7cf0b0; text-shadow: 0 0 24px rgba(63,209,122,.35); margin: 6px 0 10px; }
+.health .soh.warn { color: var(--warn); text-shadow: 0 0 24px rgba(255,176,32,.35); }
+.health .soh small { font-size: 28px; margin-left: 2px; }
+.sohbar { position: relative; height: 10px; border-radius: 5px; background: rgba(255,255,255,.06); margin-bottom: 12px; }
+.sohbar i { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, #1fb89e, #5ff0cf); box-shadow: 0 0 8px rgba(54,224,200,.5); }
+.sohbar b { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--warn); border-radius: 1px; }
+.health p { margin: 0 0 8px; } .health p b { color: var(--text-primary); }
+.health .hc .canvas { position: relative; height: 240px; }
+@media (max-width: 760px) { .health { grid-template-columns: 1fr; } }
