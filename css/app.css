@@ -257,3 +257,8 @@ details summary { cursor: pointer; font-weight: 600; }
 .sohchip.warn .sv { color: var(--warn); }
 .sohchip:hover { filter: brightness(1.15); }
 #health { scroll-margin-top: 120px; }
+
+.dashrev { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 16px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.dashrev img { width: 100%; border-radius: 12px; border: 1px solid var(--line); }
+@media (max-width: 700px) { .dashrev { grid-template-columns: 1fr; } }
+.btn svg { width: 20px; height: 20px; flex: none; }

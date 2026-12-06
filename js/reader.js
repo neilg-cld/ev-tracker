@@ -111,7 +111,7 @@ totals: the "Total Energy" and "Total Cost" figures at the top of the history sc
     return out;
   }
 
-  async function callOnce(content, apiKey) {
+  async function callOnce(content, apiKey, opts = {}) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
@@ -123,11 +123,11 @@ totals: the "Total Energy" and "Total Cost" figures at the top of the history sc
       },
       body: JSON.stringify({
         model: MODEL,
-        max_tokens: 16000,
+        max_tokens: opts.maxTokens || 16000,
         // Transcription needs care, not speed. (This model takes no temperature setting; effort and a strict schema keep it consistent.)
-        output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
+        output_config: { effort: 'medium', format: { type: 'json_schema', schema: opts.schema || SCHEMA } },
         fallbacks: 'default',
-        system: 'You transcribe EV charging receipts into structured data. Accuracy matters more than completeness: copy what is printed, and use null rather than guess.',
+        system: opts.system || 'You transcribe EV charging receipts into structured data. Accuracy matters more than completeness: copy what is printed, and use null rather than guess.',
         messages: [{ role: 'user', content }],
       }),
     });
@@ -175,5 +175,87 @@ totals: the "Total Energy" and "Total Cost" figures at the top of the history sc
     return { sessions: list, app: res.app, check, attempts, slices: images.length };
   }
 
-  window.EVReader = { read, tidy, durMin };
+
+  // ---------- Dashboard photos (Renault Zoe instrument cluster) ----------
+  const DASH_SCHEMA = {
+    type: 'object', additionalProperties: false,
+    required: ['isDash', 'odoKm', 'batteryPct', 'rangeKm', 'confidence', 'note'],
+    properties: {
+      isDash: { type: 'boolean', description: 'True if the photo shows a car instrument cluster' },
+      odoKm: { type: ['integer', 'null'], description: 'Total odometer in km (whole number, next to the car icon, bottom right)' },
+      batteryPct: { type: ['integer', 'null'], description: 'Battery state of charge %, bottom left under the vertical battery bar' },
+      rangeKm: { type: ['integer', 'null'], description: 'Estimated remaining range in km, bottom left next to the battery %' },
+      confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+      note: { type: ['string', 'null'], description: 'Which figure is unclear and why (blur, glare, reflection)' },
+    },
+  };
+  const DASH_PROMPT = `This is a phone photo of the instrument cluster of a Renault Zoe (2020 onwards). It may be blurred, at an angle, or have reflections and glare.
+
+Read three figures, exactly as displayed:
+- odoKm: the TOTAL odometer, bottom right, next to a small car icon, e.g. "25415 km". It is a whole number with no decimal point and is usually 5 or 6 digits.
+- batteryPct: the battery charge, bottom left, under the vertical battery gauge, e.g. "7%".
+- rangeKm: the estimated remaining range, bottom left next to the battery %, after a small arrow and fuel-pump-style icon, e.g. "24 km".
+
+Do NOT use the trip or journey figures in the left-hand panel (labelled "Journey", "Trip" or showing km/h, kWh/100km, or a distance with a decimal point such as "1476.1 km"). Those are not the odometer.
+
+If a digit cannot be read with certainty, return null for that figure rather than guess, and say why in note. confidence is "high" only if all three figures were clearly legible.`;
+
+  // Photo of a dashboard: whole image, scaled to at most 1600 px wide.
+  function fileToJpeg(file, maxW = 1600) {
+    return new Promise((res, rej) => {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = () => {
+        const k = Math.min(1, maxW / img.width);
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        res(c.toDataURL('image/jpeg', 0.9));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Could not open the photo')); };
+      img.src = url;
+    });
+  }
+
+  // When the photo was taken: EXIF DateTimeOriginal from the JPEG, as local "YYYY-MM-DDTHH:MM". Null if absent.
+  async function photoTime(file) {
+    try {
+      const buf = await file.slice(0, 256 * 1024).arrayBuffer();
+      const v = new DataView(buf);
+      if (v.getUint16(0) !== 0xFFD8) return null;
+      let off = 2;
+      while (off + 4 < v.byteLength) {
+        const marker = v.getUint16(off), len = v.getUint16(off + 2);
+        if (marker === 0xFFE1 && v.getUint32(off + 4) === 0x45786966) { // "Exif"
+          const tiff = off + 10, le = v.getUint16(tiff) === 0x4949;
+          const u16 = (o) => v.getUint16(o, le), u32 = (o) => v.getUint32(o, le);
+          const ascii = (o, n) => { let s = ''; for (let i = 0; i < n; i++) { const c = v.getUint8(o + i); if (!c) break; s += String.fromCharCode(c); } return s; };
+          const findTags = (ifd) => { const out = {}; const n = u16(ifd); for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; out[u16(e)] = e; } return out; };
+          const ifd0 = findTags(tiff + u32(tiff + 4));
+          const readStr = (e) => ascii(tiff + u32(e + 8), u32(e + 4));
+          let s = null;
+          if (ifd0[0x8769]) { const ex = findTags(tiff + u32(ifd0[0x8769] + 8)); if (ex[0x9003]) s = readStr(ex[0x9003]); }
+          if (!s && ifd0[0x0132]) s = readStr(ifd0[0x0132]);
+          const m = s && s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2})/);
+          return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}` : null;
+        }
+        if ((marker & 0xFF00) !== 0xFF00) break;
+        off += 2 + len;
+      }
+    } catch (e) { /* no EXIF */ }
+    return null;
+  }
+
+  async function readDash(file, apiKey) {
+    if (!apiKey) throw new Error('Add your Anthropic API key in Settings to read dashboard photos.');
+    const dataUrl = await fileToJpeg(file);
+    const content = [
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: dataUrl.split(',')[1] } },
+      { type: 'text', text: DASH_PROMPT },
+    ];
+    const res = await callOnce(content, apiKey, { schema: DASH_SCHEMA, maxTokens: 2000, system: 'You read car instrument clusters from photos. Accuracy matters more than completeness: report only digits you can see, and use null rather than guess.' });
+    return { ...res, preview: dataUrl };
+  }
+
+  window.EVReader = { read, tidy, durMin, readDash, photoTime };
 })();

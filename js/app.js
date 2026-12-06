@@ -17,8 +17,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.10.2';
+  const APP_VERSION = '1.11.0';
   const CHANGELOG = [
+    ['1.11.0', '2026-12-06', ['Dashboard photo reader on the Add page: photograph the instrument cluster at any time to record odometer, battery % and range, with the date and time taken from the photo. Check and correct before saving', 'Odometer readings now keep the time as well as the date, plus battery % and range, and show where they sit relative to the charges either side', 'The battery level in the centre display uses your latest dashboard reading when it is newer than your last charge', 'Network prices sorted dearest first']],
     ['1.10.2', '2026-12-06', ['Battery health now shows in the centre display at the top; tap it for the detail further down']],
     ['1.10.1', '2026-12-06', ['Network prices reworked: choose 12 months, 3 years or all time; plain-English explanation; each network shown against your average; cheapest and dearest called out', 'Battery health: "How this is calculated" explanation']],
     ['1.10.0', '2026-12-06', ['Battery health: state-of-health estimate from the energy a full charge takes now against your first year, with a trend chart', 'Efficiency year on year: one line per year, month by month, to spot a battery losing capacity', 'Range by season, year on year: km per full charge in winter, spring, summer and autumn']],
@@ -229,7 +230,10 @@
 
     const lastRow = [...c.rows].reverse().find((r) => r.date);
     const ls = lastRow && lastRow.s;
-    const battPct = ls && ls.endPct != null ? +ls.endPct : null;
+    const lastBattRead = S.readings().filter((r) => r.batteryPct != null && M.toDate(r.date)).sort((a, b) => M.toDate(a.date) - M.toDate(b.date)).pop();
+    const useRead = lastBattRead && (!ls || M.toDate(lastBattRead.date) > M.toDate(ls.end || ls.start));
+    const battPct = useRead ? +lastBattRead.batteryPct : ls && ls.endPct != null ? +ls.endPct : null;
+    const battTitle = useRead ? `Battery ${lastBattRead.batteryPct}% on ${fmtDate(lastBattRead.date)} ${fmtTime(lastBattRead.date)} (dashboard reading)` : 'Battery at the end of your last logged charge';
     const maxSpend = Math.max(life.spend, life.petrol) || 1;
     const [dTxt, tTxt] = clockText();
     const p100Max = Math.max(15, Math.ceil(c.petrolPer100 * 1.2 / 3) * 3);
@@ -258,12 +262,12 @@
       o.n++; o.kWh += r.kWh;
       if (r.cost > 0) { o.spend += r.cost; o.paidKWh += r.kWh; pSpend += r.cost; pPaidKWh += r.kWh; }
     }
-    const sups = Object.values(ps).map((o) => ({ ...o, perKWh: o.paidKWh ? o.spend / o.paidKWh : null })).sort((a, b) => (a.perKWh ?? -1) - (b.perKWh ?? -1));
+    const sups = Object.values(ps).map((o) => ({ ...o, perKWh: o.paidKWh ? o.spend / o.paidKWh : null })).sort((a, b) => (b.perKWh ?? -1) - (a.perKWh ?? -1));
     const pAvg = pPaidKWh ? pSpend / pPaidKWh : null;
     const pMax = Math.max(0.8, Math.ceil(Math.max(...sups.map((s) => s.perKWh || 0)) * 10) / 10);
     const seg = 30;
-    const cheapest = sups.find((s) => s.perKWh != null);
-    const dearest = [...sups].reverse().find((s) => s.perKWh != null);
+    const dearest = sups.find((s) => s.perKWh != null);
+    const cheapest = [...sups].reverse().find((s) => s.perKWh != null);
     const ladder = sups.map((s) => {
       const on = s.perKWh == null ? 0 : Math.max(1, Math.round(s.perKWh / pMax * seg));
       const vsAvg = s.perKWh != null && pAvg ? (s.perKWh - pAvg) / pAvg * 100 : null;
@@ -298,7 +302,7 @@
             </div>
             ${odoDigits(Math.max(c.lastOdo || 0, (g.unlogged && g.unlogged.toKm) || 0) || null)}
             ${bh.enough && bh.soh != null ? `<a class="sohchip ${bh.soh < 0.9 ? 'warn' : ''}" href="#health" id="sohLink" title="Battery state of health, estimate. Tap for detail"><span class="lab">Battery health</span><span class="sv">${Math.round(bh.soh * 100)}%</span><span class="st">${bh.soh >= 0.98 ? 'no measurable loss' : bh.soh >= 0.9 ? 'some capacity loss' : 'check with a garage'}</span></a>` : ''}
-            ${battPct != null ? `<div class="batt" title="Battery at the end of your last logged charge"><span class="lab">Batt</span><div class="cells${battPct < 30 ? ' low' : ''}">${Array.from({ length: 10 }, (_, i) => `<i class="${i < Math.round(battPct / 10) ? 'on' : ''}"></i>`).join('')}</div><b>${battPct}%</b></div>` : ''}
+            ${battPct != null ? `<div class="batt" title="${esc(battTitle)}"><span class="lab">Batt</span><div class="cells${battPct < 30 ? ' low' : ''}">${Array.from({ length: 10 }, (_, i) => `<i class="${i < Math.round(battPct / 10) ? 'on' : ''}"></i>`).join('')}</div><b>${battPct}%</b></div>` : ''}
             ${ls ? `<div class="last"><span class="lab">Last charge</span><br><b>${fmtDate(ls.start)}</b> · ${esc([ls.supplier, ls.location].filter(Boolean).join(', ') || 'Unknown')}${lastRow.kWh != null ? ' · ' + n1(lastRow.kWh) + ' kWh' : ''}${lastRow.cost != null ? ' · ' + eur(lastRow.cost) : ''}${lastRow.costPerKWh ? ' <span class="muted">(' + eur(lastRow.costPerKWh, 2) + '/kWh)</span>' : ''}</div>` : ''}
           </div>
           ${d2}
@@ -346,7 +350,7 @@
         ${[['1y', '12M'], ['3y', '3Y'], ['all', 'All']].map(([k, tx]) => `<button data-r="${k}" class="${priceRange === k ? 'on' : ''}">${tx}</button>`).join('')}
       </div></div>
       <div class="card">
-        <p class="small" style="margin:0 0 14px">Each bar is the average price you paid per kWh at that network ${pLabel}, cheapest at the top. A longer bar means dearer. The white line is your average across all networks: <b>${eur(pAvg, 3)}/kWh</b>.</p>
+        <p class="small" style="margin:0 0 14px">Each bar is the average price you paid per kWh at that network ${pLabel}, dearest at the top. A longer bar means dearer. The white line is your average across all networks: <b>${eur(pAvg, 3)}/kWh</b>.</p>
         ${sups.length ? `<div class="ladder">${ladder}<div class="ln ticks"><div></div><div class="tk">${ticks}</div><div></div></div></div>` : '<p class="muted small">No charges in this period.</p>'}
         ${saveTip ? `<p class="small muted" style="margin:14px 0 0">${saveTip}</p>` : ''}
       </div>
@@ -581,6 +585,61 @@
 
   // ================= Add =================
   let pending = []; // sessions read from screenshots, awaiting review
+  const localNow = (d = new Date()) => new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  function readingFromForm(f) {
+    const n = (k) => { const v = (f.get(k) || '').toString().trim(); return v === '' ? undefined : Number(v); };
+    const r = { date: f.get('date'), odoKm: n('odoKm') };
+    if (n('batteryPct') != null) r.batteryPct = n('batteryPct');
+    if (n('rangeKm') != null) r.rangeKm = n('rangeKm');
+    if (f.get('source')) r.source = f.get('source');
+    return r;
+  }
+  // Where a reading sits relative to the charges either side, e.g. "2 days after the 20 Sep charge (ended 78%)".
+  function relativeToCharges(when) {
+    const t = M.toDate(when); if (!t) return '';
+    const list = M.ordered(S.sessions()).filter((s) => M.toDate(s.start));
+    const before = list.filter((s) => M.toDate(s.start) <= t).pop(), after = list.find((s) => M.toDate(s.start) > t);
+    const ago = (a, b) => { const h = Math.abs(b - a) / 3600000; return h < 48 ? Math.round(h) + ' hours' : Math.round(h / 24) + ' days'; };
+    const bits = [];
+    if (before) bits.push(`${ago(M.toDate(before.end || before.start), t)} after the ${fmtDate(before.start)} charge${before.endPct != null ? ' (ended at ' + before.endPct + '%' + (before.odoKm != null ? ', ' + n0(before.odoKm) + ' km' : '') + ')' : ''}`);
+    if (after) bits.push(`${ago(t, M.toDate(after.start))} before the ${fmtDate(after.start)} charge`);
+    return bits.join('; ');
+  }
+  function dashReview(r) {
+    const box = $('#dashReview');
+    const readings = S.readings().concat(S.sessions().filter((s) => s.odoKm != null).map((s) => ({ date: s.start, odoKm: s.odoKm })));
+    const lastKnown = readings.filter((x) => x.odoKm != null && M.toDate(x.date)).sort((a, b) => M.toDate(a.date) - M.toDate(b.date)).pop();
+    const warn = [];
+    if (r.isDash === false) warn.push('This does not look like the car dashboard.');
+    if (r.odoKm != null && lastKnown && r.odoKm < lastKnown.odoKm) warn.push(`Odometer is lower than your last known reading (${n0(lastKnown.odoKm)} km on ${fmtDate(lastKnown.date)}). Check the digits.`);
+    if (r.odoKm != null && lastKnown && r.odoKm > lastKnown.odoKm + 5000) warn.push(`Odometer is over 5,000 km above your last known reading (${n0(lastKnown.odoKm)} km). Check the digits.`);
+    if (r.note) warn.push(esc(r.note));
+    const whenNote = { photo: 'Taken from the photo.', file: 'The photo had no date stamp, so this is the file time. Check it.', now: 'The photo had no date stamp, so this is now. Change it if the photo is older.' }[r.whenSource];
+    box.innerHTML = `<form id="dashForm" class="dashrev">
+      ${r.preview ? `<img src="${r.preview}" alt="Your dashboard photo">` : ''}
+      <div>
+        ${r.failed ? '' : `<p class="small" style="margin:0 0 8px">Read with <b>${esc(r.confidence)}</b> confidence. Check each figure against the photo before saving.</p>`}
+        ${warn.length ? `<div class="banner small">${warn.join('<br>')}</div>` : ''}
+        <div class="grid">
+          <label>Date and time<input type="datetime-local" name="date" value="${esc(r.when)}" required></label>
+          <label>Odometer (km)<input type="number" name="odoKm" inputmode="numeric" value="${r.odoKm ?? ''}" required></label>
+          <label>Battery (%)<input type="number" name="batteryPct" inputmode="numeric" min="0" max="100" value="${r.batteryPct ?? ''}"></label>
+          <label>Range shown (km)<input type="number" name="rangeKm" inputmode="numeric" min="0" value="${r.rangeKm ?? ''}"></label>
+        </div>
+        <input type="hidden" name="source" value="dash photo">
+        <p class="small muted" style="margin:8px 0 0">${whenNote} <span id="dashRel">${esc(relativeToCharges(r.when))}</span></p>
+        <div class="row"><button class="btn primary" type="submit">Save reading</button><button class="btn" type="button" id="dashCancel">Cancel</button></div>
+      </div></form>`;
+    const f = $('#dashForm');
+    f.date.addEventListener('change', () => { $('#dashRel').textContent = relativeToCharges(f.date.value); });
+    $('#dashCancel').addEventListener('click', () => { box.innerHTML = ''; });
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const before = gapSnapshot();
+      S.addReading(readingFromForm(new FormData(f)));
+      recheckGaps(before); toast('Dashboard reading saved'); renderAdd();
+    });
+  }
   function renderAdd() {
     const el = $('#v-add');
     const last = M.ordered(S.sessions()).filter((s) => s.start).pop() || {};
@@ -595,12 +654,24 @@
         <div id="readStatus" class="preview"></div>
       </div>
       <div id="review"></div>
+      <div class="card">
+        <h2>From your car's dashboard</h2>
+        <p class="muted small">Take a photo of the instrument cluster at any time, charging or not. The app reads the odometer, battery % and range, takes the date and time from the photo, and shows you everything before saving. Readings between charges make distance, efficiency and gap estimates more accurate.</p>
+        <div class="row" style="margin-top:6px">
+          <label class="btn primary big" style="flex:1;justify-content:center">${svgI('dash')} Take dash photo<input id="dashCam" type="file" accept="image/*" capture="environment" hidden></label>
+          <label class="btn" style="justify-content:center">Choose a photo<input id="dashPick" type="file" accept="image/*" hidden></label>
+        </div>
+        <div id="dashStatus" class="preview"></div>
+        <div id="dashReview"></div>
+      </div>
       <h2>Type it in</h2>
       ${sessionForm(draft, { saveLabel: 'Save charge' })}
       <h2>Odometer reading only</h2>
       <form class="card" id="odoForm"><div class="grid">
-        <label>Date<input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+        <label>Date and time<input type="datetime-local" name="date" value="${localNow()}" required></label>
         <label>Odometer (km)<input type="number" name="odoKm" inputmode="numeric" required></label>
+        <label>Battery (%)<input type="number" name="batteryPct" inputmode="numeric" min="0" max="100"></label>
+        <label>Range shown (km)<input type="number" name="rangeKm" inputmode="numeric" min="0"></label>
       </div><div class="row"><button class="btn" type="submit">Save reading</button></div>
       <p class="muted small">Useful when you can't log a charge straight away: it keeps distance and cost per km accurate.</p></form>`;
     wireForm($('.sform', el), draft, () => renderAdd());
@@ -608,8 +679,23 @@
     $('#odoForm').addEventListener('submit', (e) => {
       e.preventDefault(); const f = new FormData(e.target);
       const before = gapSnapshot();
-      S.addReading({ date: f.get('date'), odoKm: Number(f.get('odoKm')) }); recheckGaps(before); toast('Reading saved'); renderAdd();
+      S.addReading(readingFromForm(f)); recheckGaps(before); toast('Reading saved'); renderAdd();
     });
+    const onDash = async (e) => {
+      const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+      const st = $('#dashStatus'); st.textContent = 'Reading the dashboard…'; $('#dashReview').innerHTML = '';
+      const taken = await R.photoTime(file);
+      try {
+        const res = await R.readDash(file, S.dev.anthropicKey);
+        st.textContent = '';
+        dashReview({ ...res, when: taken || (file.lastModified ? localNow(new Date(file.lastModified)) : localNow()), whenSource: taken ? 'photo' : file.lastModified ? 'file' : 'now' });
+      } catch (err) {
+        st.textContent = err.message + ' You can type the figures in below.';
+        dashReview({ isDash: true, odoKm: null, batteryPct: null, rangeKm: null, confidence: 'low', note: null, when: taken || localNow(), whenSource: taken ? 'photo' : 'now', failed: true });
+      }
+    };
+    $('#dashCam').addEventListener('change', onDash);
+    $('#dashPick').addEventListener('change', onDash);
     $('#shots').addEventListener('change', async (e) => {
       const files = e.target.files; if (!files.length) return;
       gapReport = '';
@@ -723,7 +809,7 @@
       </tbody></table></div>
       ${recentlyDeletedHtml()}
       <h2>Odometer readings</h2>
-      <div class="card">${S.readings().length ? S.readings().map((r) => `<div class="row" style="margin:4px 0">${r.date ? fmtDate(r.date) : '<span class="est">No date</span>'}: ${n0(r.odoKm)} km <span class="muted small">${esc(r.note || '')}</span><button class="btn small" data-delr="${esc(r.id)}" style="margin-left:auto;padding:4px 10px">Remove</button></div>`).join('') : '<span class="muted">None</span>'}</div>`;
+      <div class="card">${S.readings().length ? [...S.readings()].sort((a, b) => (M.toDate(b.date) || 0) - (M.toDate(a.date) || 0)).map((r) => `<div class="row" style="margin:4px 0">${r.date ? fmtDate(r.date) + (fmtTime(r.date) ? ' ' + fmtTime(r.date) : '') : '<span class="est">No date</span>'}: <b>${n0(r.odoKm)} km</b>${r.batteryPct != null ? ' · ' + r.batteryPct + '%' : ''}${r.rangeKm != null ? ' · ' + r.rangeKm + ' km range' : ''} <span class="muted small">${esc(r.source || r.note || '')}</span><button class="btn small" data-delr="${esc(r.id)}" style="margin-left:auto;padding:4px 10px">Remove</button></div>`).join('') : '<span class="muted">None</span>'}</div>`;
     $('#years').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { sessYear = isNaN(b.dataset.y) ? b.dataset.y : Number(b.dataset.y); renderSessions(); } });
     el.querySelectorAll('tr.click').forEach((tr) => tr.addEventListener('click', () => { editing = tr.dataset.id; renderSessions(); window.scrollTo(0, 0); }));
     wireRecentlyDeleted(el);
