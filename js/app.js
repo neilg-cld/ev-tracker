@@ -6,6 +6,8 @@
   const eur = (v, dp = 2) => (v == null ? '–' : (v < 0 ? '−' : '') + '€' + Math.abs(v).toLocaleString('en-IE', { minimumFractionDigits: dp, maximumFractionDigits: dp }));
   const n0 = (v) => (v == null ? '–' : Math.round(v).toLocaleString('en-IE'));
   const n1 = (v, dp = 1) => (v == null ? '–' : v.toLocaleString('en-IE', { minimumFractionDigits: dp, maximumFractionDigits: dp }));
+  let BATT = 52; // set from settings on each render; km per 1% = km/kWh × battery/100
+  const pp = (v) => (v == null ? null : v * BATT / 100);
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const fmtDate = (s) => { const d = M.toDate(s); return d ? d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear() : 'No date'; };
   const fmtTime = (s) => (s && s.length > 10 ? s.slice(11, 16) : '');
@@ -14,8 +16,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.8.0';
+  const APP_VERSION = '1.8.1';
   const CHANGELOG = [
+    ['1.8.1', '2026-12-06', ['Efficiency is now shown as km per 1% of battery everywhere (dial, trip computer, charts and tables), with the range per full charge under the dial', 'Cost dial rescaled: 0 to 15 in steps of 3, cleaner labels, petrol red line about two-thirds round']],
     ['1.8.0', '2026-12-06', ['New look: the dashboard is now an instrument cluster, with a cost dial (€ per 100 km, with the petrol red line) and an efficiency dial, needles that sweep on start-up, and a ghost marker for the previous 12 months', 'Centre display: savings against petrol, odometer, battery level after your last charge, last charge details and one message at a time for anything that needs you', 'Warning lights for eco, gaps, charges to log, sync and backup; tap one to go straight to it', 'Trip computers A (last 12 months) and B (since you started), and a price-per-kWh bar for each network', 'Dark cockpit theme throughout, with a bottom tab bar on phones']],
     ['1.7.0', '2026-12-06', ['Estimated charge times: where a start or end time is missing, the start is assumed to be 10:00 and the end is worked out from the kWh and your usual charging speed at that site (or that supplier, or all charges)', 'Use estimate for one charge, or Use all estimated times', 'Estimated times are shaded and left out of your charging speed figures']],
     ['1.6.0', '2026-12-06', ['Close a gap when the real data can\'t be found: use the estimate and close, or close and leave blank', 'Closed gaps are listed on the Gaps page and can be reopened', 'Dashboard warnings ignore closed gaps']],
@@ -191,6 +194,7 @@
     const el = $('#v-dash');
     charts.forEach((c) => c.destroy()); charts = [];
     const st = S.settings();
+    BATT = +st.batteryKWh || 52;
     const data = S.view();
     if (!data.sessions.length) {
       el.innerHTML = `<div class="card empty"><h2 style="justify-content:center">No charging data yet</h2><p class="muted">Import your history in Settings, or add your first charge.</p>
@@ -221,20 +225,19 @@
     const battPct = ls && ls.endPct != null ? +ls.endPct : null;
     const maxSpend = Math.max(life.spend, life.petrol) || 1;
     const [dTxt, tTxt] = clockText();
-    const p100Max = Math.max(10, Math.ceil(c.petrolPer100 * 1.2 / 2) * 2);
+    const p100Max = Math.max(12, Math.ceil(c.petrolPer100 * 1.4 / 3) * 3); // petrol sits about two-thirds round
 
     const d1 = dial({
-      id: 'dC', min: 0, max: p100Max, major: 2, minor: 0.5, value: L.per100, ghost: P.per100, c0: '#1f8bff', c1: '#36e0c8',
-      tickFmt: (v) => '€' + v,
+      id: 'dC', min: 0, max: p100Max, major: 3, minor: 1, value: L.per100, ghost: P.per100, c0: '#1f8bff', c1: '#36e0c8',
       zones: [{ from: 0, to: c.petrolPer100 * 0.5, color: '#36e0c8' }, { from: c.petrolPer100, to: p100Max, color: '#ff4f4f', label: 'PETROL' }],
-      read: eur(L.per100), unit: 'per 100 km', chip: chip(L.per100, P.per100, true, (v) => eur(v)), cap: 'Cost · 12 months',
+      read: eur(L.per100), unit: '€ per 100 km', chip: chip(L.per100, P.per100, true, (v) => eur(v)), cap: 'Cost · 12 months',
       aria: `Cost per 100 km over the last 12 months: ${eur(L.per100)}. Petrol ${car}: ${eur(c.petrolPer100)}.`,
     });
     const d2 = dial({
-      id: 'dE', min: 0, max: 10, major: 2, minor: 0.5, value: L.kmPerKWh, ghost: P.kmPerKWh, c0: '#2a6fe0', c1: '#7cc4ff',
-      zones: [{ from: 7, to: 10, color: '#3fd17a', label: 'ECO' }],
-      read: n1(L.kmPerKWh), unit: 'km / kWh', chip: chip(L.kmPerKWh, P.kmPerKWh, false, (v) => n1(v)), cap: 'Efficiency · 12 months',
-      aria: `Efficiency over the last 12 months: ${n1(L.kmPerKWh)} km per kWh.`,
+      id: 'dE', min: 0, max: 5, major: 1, minor: 0.25, value: pp(L.kmPerKWh), ghost: pp(P.kmPerKWh), c0: '#2a6fe0', c1: '#7cc4ff',
+      zones: [{ from: 3.5, to: 5, color: '#3fd17a', label: 'ECO' }],
+      read: n1(pp(L.kmPerKWh)), unit: 'km per 1%', chip: chip(pp(L.kmPerKWh), pp(P.kmPerKWh), false, (v) => n1(v)), cap: `Efficiency · ${L.kmPerKWh ? '≈' + n0(pp(L.kmPerKWh) * 100) + ' km per full charge' : '12 months'}`,
+      aria: `Efficiency over the last 12 months: ${n1(pp(L.kmPerKWh))} km per 1% of battery.`,
     });
 
     // Price ladder
@@ -288,7 +291,7 @@
         </div></div>
         <div class="trip"><header><b><em>B</em>Since ${c.first ? MONTHS[c.first.getMonth()] + ' ' + c.first.getFullYear() : 'start'}</b><span>lifetime</span></header><div class="ro">
           ${cell('Spend', eur(life.spend, 0), `petrol ${eur(life.petrol, 0)}`)}
-          ${cell('Distance', n0(life.km) + '<small>km</small>', `${n1(life.kmPerKWh)} km/kWh`)}
+          ${cell('Distance', n0(life.km) + '<small>km</small>', `${n1(pp(life.kmPerKWh))} km per 1%`)}
           ${cell('Energy', n0(life.kWh) + '<small>kWh</small>', `${n0(c.rows.length)} charges`)}
           ${cell('Cost /100 km', eur(life.per100), `${car} ${eur(c.petrolPer100)}`)}
           ${cell('Price paid', eur(life.perKWh, 3) + '<small>/kWh</small>', 'average, paid charges')}
@@ -310,12 +313,12 @@
         <div class="card chart"><h3>Price paid per kWh</h3><p>Each dot is one paid charge. Free charges are left out</p><div class="canvas"><canvas id="cKWh"></canvas></div><div class="legend" id="kwhLegend"></div></div>
         <div class="card chart"><h3>Cumulative cost: EV vs petrol</h3><p>Running total against the same distance in the ${car}</p><div class="canvas"><canvas id="cCum"></canvas></div>
           <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${car}</span></div></div>
-        <div class="card chart"><h3>Efficiency by month of year</h3><p>Average km per kWh, all years combined. Winter cuts range</p><div class="canvas"><canvas id="cSeason"></canvas></div></div>
+        <div class="card chart"><h3>Efficiency by month of year</h3><p>Average km per 1% of battery, all years combined. Winter cuts range</p><div class="canvas"><canvas id="cSeason"></canvas></div></div>
         <div class="card chart"><h3>Spend by supplier</h3><p>All-time euro spent with each network</p><div class="canvas"><canvas id="cSup"></canvas></div></div>
       </div>
       <h2>Year by year</h2>
-      <div class="card scroll"><table><thead><tr><th>Year</th><th>Charges</th><th>km</th><th>kWh</th><th>Spend</th><th>€/kWh paid</th><th>€/100 km</th><th>km/kWh</th><th>Saved vs petrol</th></tr></thead><tbody>
-        ${c.years.slice().reverse().map((y) => `<tr><td>${y.year}${y.missingCost ? ` <span class="est" title="${y.missingCost} charges with no cost">${y.missingCost} missing</span>` : ''}</td><td>${y.n}</td><td>${n0(y.km)}</td><td>${n0(y.kWh)}</td><td>${eur(y.spend, 0)}</td><td>${eur(y.perKWh, 3)}</td><td>${eur(y.per100)}</td><td>${n1(y.kmPerKWh)}</td><td style="color:var(--good)">${eur(y.petrol - y.spend, 0)}</td></tr>`).join('')}
+      <div class="card scroll"><table><thead><tr><th>Year</th><th>Charges</th><th>km</th><th>kWh</th><th>Spend</th><th>€/kWh paid</th><th>€/100 km</th><th>km per 1%</th><th>Saved vs petrol</th></tr></thead><tbody>
+        ${c.years.slice().reverse().map((y) => `<tr><td>${y.year}${y.missingCost ? ` <span class="est" title="${y.missingCost} charges with no cost">${y.missingCost} missing</span>` : ''}</td><td>${y.n}</td><td>${n0(y.km)}</td><td>${n0(y.kWh)}</td><td>${eur(y.spend, 0)}</td><td>${eur(y.perKWh, 3)}</td><td>${eur(y.per100)}</td><td>${n1(pp(y.kmPerKWh))}</td><td style="color:var(--good)">${eur(y.petrol - y.spend, 0)}</td></tr>`).join('')}
       </tbody></table></div>
       <h2>Suppliers</h2>
       <div class="card scroll"><table><thead><tr><th>Supplier</th><th>Charges</th><th>kWh</th><th>Spend</th><th>Average €/kWh</th><th>Last price paid</th></tr></thead><tbody>
@@ -400,8 +403,8 @@
 
     charts.push(new Chart($('#cSeason'), {
       type: 'bar',
-      data: { labels: MONTHS, datasets: [{ label: 'km/kWh', data: c.season.map((s) => (s.kmPerKWh == null ? null : +s.kmPerKWh.toFixed(2))), backgroundColor: barGrad(s1), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 22 }] },
-      options: base('km/kWh', (v) => Number(v).toFixed(1)),
+      data: { labels: MONTHS, datasets: [{ label: 'km per 1%', data: c.season.map((s) => (s.kmPerKWh == null ? null : +pp(s.kmPerKWh).toFixed(2))), backgroundColor: barGrad(s1), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 22 }] },
+      options: base('km per 1%', (v) => Number(v).toFixed(1)),
     }));
 
     const sup = c.suppliers.filter((s) => s.spend > 0);
@@ -625,10 +628,10 @@
       ${editing ? '<div id="editBox"></div>' : ''}
       <div class="row" style="margin-top:0"><div class="seg" id="years">${years.map((y) => `<button data-y="${y}" class="${y === sessYear ? 'on' : ''}">${y}</button>`).join('')}</div>
       <a class="btn" data-go="add" href="#" style="margin-left:auto">+ Add</a></div>
-      <div class="card scroll" style="margin-top:10px"><table><thead><tr><th>Date</th><th>Supplier</th><th>Odometer</th><th>Battery</th><th>kWh</th><th>Cost</th><th>€/kWh</th><th>km since last</th><th>km/kWh</th></tr></thead><tbody>
+      <div class="card scroll" style="margin-top:10px"><table><thead><tr><th>Date</th><th>Supplier</th><th>Odometer</th><th>Battery</th><th>kWh</th><th>Cost</th><th>€/kWh</th><th>km since last</th><th>km per 1%</th></tr></thead><tbody>
       ${list.map((r) => `<tr class="click" data-id="${esc(r.s.id)}"><td>${fmtDate(r.s.start)} <span class="muted">${fmtTime(r.s.start)}</span></td><td>${esc(r.s.supplier || '–')}<div class="muted small">${esc(r.s.location || '')}</div></td>
         <td>${estMark(r, 'odoKm', n0(r.s.odoKm))}</td><td>${r.s.startPct ?? '–'}→${r.s.endPct ?? '–'}%</td><td>${estMark(r, 'kWh', n1(r.kWh, 1))}</td><td>${estMark(r, 'cost', r.cost === 0 ? 'Free' : eur(r.cost))}</td>
-        <td>${r.costPerKWh && r.cost > 0 ? eur(r.costPerKWh, 3) : '–'}</td><td>${n0(r.km)}</td><td>${n1(r.kmPerKWh)}</td></tr>`).join('')}
+        <td>${r.costPerKWh && r.cost > 0 ? eur(r.costPerKWh, 3) : '–'}</td><td>${n0(r.km)}</td><td>${n1(pp(r.kmPerKWh))}</td></tr>`).join('')}
       </tbody></table></div>
       ${recentlyDeletedHtml()}
       <h2>Odometer readings</h2>
@@ -826,6 +829,7 @@
     b.innerHTML = svgI('gaps') + '<span>Gaps</span>' + (n ? `<span class="badge">${n}</span>` : '');
   }
   function render() {
+    BATT = +S.settings().batteryKWh || 52;
     renderSync(); renderBadge();
     if (view === 'dash') renderDash();
     if (view === 'add') renderAdd();
