@@ -28,3 +28,7 @@ A personal app for tracking public EV charging: cost, energy, distance and effic
 ## Sync
 
 Sync merges by record: each charge carries an `updatedAt`, the newer copy wins, and deletions are kept as markers so they reach every device.
+
+## Versions
+
+The version number shows in the header and Settings. Every release bumps `APP_VERSION` in `js/app.js` and adds a `CHANGELOG` entry (newest first), which the app shows under Settings, What's new. Your data's own history is kept as Gist revisions, and Settings has a one-tap backup download.

@@ -13,6 +13,21 @@
   const FIELDS = ['start', 'end', 'supplier', 'location', 'odoKm', 'startPct', 'endPct', 'kWh', 'cost', 'notes'];
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
+  // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
+  const APP_VERSION = '1.2.0';
+  const CHANGELOG = [
+    ['1.2.0', '2026-12-06', ['Version number and What\'s new in Settings', 'One-tap backup download from Settings and the dashboard footer', 'You are told when the app has been updated']],
+    ['1.1.0', '2026-12-06', ['Reads long scrolling history screenshots (e.g. Applegreen Charge history)', 'Each session is matched to your charges: fills gaps, new, differs or already recorded', 'Review list with tick boxes before anything is saved', 'Session IDs from the apps are stored, so re-importing never duplicates']],
+    ['1.0.0', '2026-12-06', ['First release: dashboard, charts, year and supplier tables', 'Add charges by hand or from screenshots', 'Gap finder with estimates', 'Sync across devices through a secret GitHub Gist']],
+  ];
+  function downloadBackup() {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([S.exportJSON()], { type: 'application/json' }));
+    a.download = `ev-tracker-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    S.setDevice({ lastBackup: new Date().toISOString() });
+  }
+
   let view = 'dash';
   let charts = [];
   let dashRange = 'all';
@@ -110,7 +125,9 @@
       <h2>Suppliers</h2>
       <div class="card scroll"><table><thead><tr><th>Supplier</th><th>Charges</th><th>kWh</th><th>Spend</th><th>Average €/kWh</th><th>Last price paid</th></tr></thead><tbody>
         ${c.suppliers.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.n}</td><td>${n0(s.kWh)}</td><td>${eur(s.spend, 0)}</td><td>${s.perKWh == null ? 'Free' : eur(s.perKWh, 3)}</td><td>${s.lastPrice ? eur(s.lastPrice, 3) + ' <span class="muted">(' + fmtDate(s.last.toISOString()).replace(/^\d+ /, '') + ')</span>' : '–'}</td></tr>`).join('')}
-      </tbody></table></div>`;
+      </tbody></table></div>
+      <p class="muted small" style="margin-top:24px">EV Tracker v${APP_VERSION} · <a href="#" data-go="settings">What's new</a> · <a href="#" id="dashBackup">Download backup</a></p>`;
+    $('#dashBackup').addEventListener('click', (e) => { e.preventDefault(); downloadBackup(); });
 
     $('#range').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { dashRange = b.dataset.r; renderDash(); } });
     drawCharts(c, st);
@@ -426,6 +443,11 @@
     const el = $('#v-settings');
     const st = S.settings(), dev = S.dev;
     el.innerHTML = `
+      <h2>Backup</h2>
+      <div class="card">
+        <button class="btn primary big" id="backupNow">Download backup</button>
+        <p class="small muted" style="margin-bottom:0">A full copy of your data as a JSON file${dev.lastBackup ? `. Last downloaded on this device: ${fmtDate(dev.lastBackup.slice(0, 10))}` : ''}. Restore it with Import JSON below. Every sync is also saved as a version in your Gist${dev.gistId ? ` (<a target="_blank" rel="noopener" href="https://gist.github.com/${esc(dev.gistId)}/revisions">version history</a>)` : ''}.</p>
+      </div>
       <h2>Sync across devices</h2>
       <form class="card" id="syncForm">
         <p class="small muted" style="margin-top:0">Your data is saved in a secret Gist on your GitHub account. Each save is a version you can restore from GitHub. Enter the same token on each device; the app finds the Gist itself.</p>
@@ -456,7 +478,12 @@
           <button class="btn" id="expCsv">Download CSV</button>
         </div>
       </div>
-      <p class="muted small">${S.sessions().length} charges stored on this device.</p>`;
+      <p class="muted small">${S.sessions().length} charges stored on this device.</p>
+      <h2>What's new</h2>
+      <div class="card"><p style="margin-top:0"><b>EV Tracker v${APP_VERSION}</b></p>
+        ${CHANGELOG.map(([v, d, items]) => `<p class="small" style="margin:10px 0 2px"><b>v${v}</b> <span class="muted">${fmtDate(d)}</span></p><ul class="small" style="margin:0;padding-left:20px">${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`).join('')}
+      </div>`;
+    $('#backupNow').addEventListener('click', downloadBackup);
     $('#syncForm').addEventListener('submit', async (e) => {
       e.preventDefault(); const f = new FormData(e.target);
       S.setDevice({ token: f.get('token').trim(), gistId: f.get('gistId').trim() });
@@ -474,7 +501,7 @@
       catch (err) { toast('Could not read that file'); }
     });
     const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); };
-    $('#expJson').addEventListener('click', () => download(`ev-tracker-${new Date().toISOString().slice(0, 10)}.json`, S.exportJSON(), 'application/json'));
+    $('#expJson').addEventListener('click', downloadBackup);
     $('#expCsv').addEventListener('click', () => {
       const cols = ['start', 'end', 'supplier', 'location', 'odoKm', 'startPct', 'endPct', 'kWh', 'cost', 'notes', 'estimated'];
       const q = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
@@ -513,6 +540,9 @@
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') S.pull(); });
 
   render();
+  $('#ver').textContent = 'v' + APP_VERSION;
+  if (S.dev.seenVersion && S.dev.seenVersion !== APP_VERSION) setTimeout(() => toast(`Updated to v${APP_VERSION}. See What's new in Settings`), 600);
+  S.setDevice({ seenVersion: APP_VERSION });
   S.pull();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   window.EVApp = { show, render };
