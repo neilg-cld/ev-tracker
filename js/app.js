@@ -14,8 +14,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.4.0';
+  const APP_VERSION = '1.5.0';
   const CHANGELOG = [
+    ['1.5.0', '2026-12-06', ['Undo straight after deleting a charge', 'Recently deleted list at the foot of Sessions, with Restore', 'Charges deleted by earlier versions can be found in your Gist version history and restored']],
     ['1.4.0', '2026-12-06', ['Screenshot reading tightened: the app\'s session ID is matched first, supplier names are standardised (ESB, ESB ecars and ecar connect are one supplier), and locations are mapped to the names you already use', 'Sessions are cross-checked against the totals printed on the screen, with an automatic second read if they do not add up', 'Sanity checks (date, kWh, price per kWh); doubtful rows are left unticked', 'Undo the last screenshot import', 'Duplicate finder on the Gaps page, with merge', 'Supplier and location names written by earlier versions are tidied automatically']],
     ['1.3.0', '2026-12-06', ['Gaps are re-checked every time you save a charge, screenshot or odometer reading, with a summary of what closed', 'Odometer estimates no longer guess beyond your latest reading: add a reading to unlock them', 'The unlogged-period warning clears once the missing charges are added']],
     ['1.2.0', '2026-12-06', ['Version number and What\'s new in Settings', 'One-tap backup download from Settings and the dashboard footer', 'You are told when the app has been updated']],
@@ -63,9 +64,13 @@
   let charts = [];
   let dashRange = 'all';
 
-  function toast(msg) {
-    const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2600);
+  function toast(msg, action) {
+    const t = $('#toast');
+    t.innerHTML = esc(msg) + (action ? ` <button class="btn" style="margin-left:10px;padding:3px 10px">${esc(action.label)}</button>` : '');
+    t.classList.toggle('act', !!action);
+    if (action) t.querySelector('button').onclick = () => { t.classList.remove('on'); action.run(); };
+    t.classList.add('on');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), action ? 8000 : 2600);
   }
   function show(v) {
     view = v;
@@ -308,7 +313,7 @@
       onDone && onDone(rec);
     });
     const del = $('[data-delete]', form);
-    if (del) del.addEventListener('click', () => { if (confirm('Delete this charge?')) { S.deleteSession(original.id); toast('Deleted'); onDone && onDone(null); } });
+    if (del) del.addEventListener('click', () => { if (confirm('Delete this charge?')) { const id = original.id; S.deleteSession(id); toast('Charge deleted', { label: 'Undo', run: () => { S.restoreSession(id); toast('Restored'); } }); onDone && onDone(null); } });
     const can = $('[data-cancel]', form);
     if (can) can.addEventListener('click', () => onDone && onDone(null));
   }
@@ -455,10 +460,12 @@
         <td>${estMark(r, 'odoKm', n0(r.s.odoKm))}</td><td>${r.s.startPct ?? '–'}→${r.s.endPct ?? '–'}%</td><td>${estMark(r, 'kWh', n1(r.kWh, 1))}</td><td>${estMark(r, 'cost', r.cost === 0 ? 'Free' : eur(r.cost))}</td>
         <td>${r.costPerKWh && r.cost > 0 ? eur(r.costPerKWh, 3) : '–'}</td><td>${n0(r.km)}</td><td>${n1(r.kmPerKWh)}</td></tr>`).join('')}
       </tbody></table></div>
+      ${recentlyDeletedHtml()}
       <h2>Odometer readings</h2>
       <div class="card">${S.readings().length ? S.readings().map((r) => `<div class="row" style="margin:4px 0">${r.date ? fmtDate(r.date) : '<span class="est">No date</span>'}: ${n0(r.odoKm)} km <span class="muted small">${esc(r.note || '')}</span><button class="btn small" data-delr="${esc(r.id)}" style="margin-left:auto;padding:4px 10px">Remove</button></div>`).join('') : '<span class="muted">None</span>'}</div>`;
     $('#years').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { sessYear = isNaN(b.dataset.y) ? b.dataset.y : Number(b.dataset.y); renderSessions(); } });
     el.querySelectorAll('tr.click').forEach((tr) => tr.addEventListener('click', () => { editing = tr.dataset.id; renderSessions(); window.scrollTo(0, 0); }));
+    wireRecentlyDeleted(el);
     el.querySelectorAll('[data-delr]').forEach((b) => b.addEventListener('click', () => { if (confirm('Remove this reading?')) S.deleteReading(b.dataset.delr); }));
     if (editing) {
       const s = S.sessions().find((x) => x.id === editing);
@@ -466,6 +473,35 @@
       $('#editBox').innerHTML = sessionForm(s, { title: 'Edit charge', cancel: true });
       wireForm($('#editBox form'), s, () => { editing = null; renderSessions(); });
     }
+  }
+
+  // ---- Recently deleted ----
+  const hasData = (x) => !!(x.start || x.kWh != null || x.cost != null);
+  function recentlyDeletedHtml() {
+    const del = S.deleted();
+    if (!del.length) return '';
+    const withData = del.filter(hasData).slice(0, 30), bare = del.filter((x) => !hasData(x));
+    return `<h2>Recently deleted</h2><div class="card">
+      ${withData.map((x) => `<div class="row" style="margin:4px 0"><div class="small" style="flex:1">${fmtDate(x.start)} ${fmtTime(x.start)} · ${esc(x.supplier || '–')} · ${esc(x.location || '')} · ${n1(x.kWh, 1)} kWh · ${x.cost == null ? '–' : eur(x.cost)}${x.deletedAt ? `<div class="muted">Deleted ${fmtDate(x.deletedAt.slice(0, 10))} ${new Date(x.deletedAt).toTimeString().slice(0, 5)}</div>` : ''}</div><button class="btn" data-restore="${esc(x.id)}" style="padding:4px 10px">Restore</button></div>`).join('')}
+      ${bare.length ? `<div class="row" style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px"><div class="small" style="flex:1">${bare.length} charge${bare.length === 1 ? ' was' : 's were'} deleted before deleted charges were kept. They can be recovered from your Gist's version history.</div><button class="btn" id="histFind" style="padding:4px 10px">Find in history</button></div><div id="histResult" class="small"></div>` : ''}
+    </div>`;
+  }
+  function wireRecentlyDeleted(el) {
+    el.querySelectorAll('[data-restore]').forEach((b) => b.addEventListener('click', () => { S.restoreSession(b.dataset.restore); toast('Restored'); }));
+    const f = $('#histFind', el);
+    if (f) f.addEventListener('click', async () => {
+      const bare = S.deleted().filter((x) => !hasData(x));
+      const out = $('#histResult', el);
+      f.disabled = true;
+      try {
+        const found = await S.findInHistory(bare.map((x) => x.id), (n, t) => (out.textContent = `Searching version ${n} of ${t}…`));
+        const ids = Object.keys(found);
+        if (!ids.length) { out.textContent = 'Not found in the version history.'; f.disabled = false; return; }
+        out.innerHTML = ids.map((id) => { const x = found[id]; return `<div class="row" style="margin:4px 0"><div style="flex:1">${fmtDate(x.start)} ${fmtTime(x.start)} · ${esc(x.supplier || '–')} · ${esc(x.location || '')} · ${n1(x.kWh, 1)} kWh · ${x.cost == null ? '–' : eur(x.cost)}</div><button class="btn" data-hist="${esc(id)}" style="padding:4px 10px">Restore</button></div>`; }).join('')
+          + (ids.length < bare.length ? `<div class="muted">${bare.length - ids.length} not found in the history.</div>` : '');
+        out.querySelectorAll('[data-hist]').forEach((b) => b.addEventListener('click', () => { S.restoreSession(b.dataset.hist, found[b.dataset.hist]); toast('Restored'); }));
+      } catch (err) { out.textContent = err.message; f.disabled = false; }
+    });
   }
 
   // ================= Gaps =================

@@ -64,7 +64,7 @@
     },
     deleteSession(id) {
       const i = this.data.sessions.findIndex((x) => x.id === id);
-      if (i >= 0) this.data.sessions[i] = { id, deleted: true, updatedAt: now() };
+      if (i >= 0) this.data.sessions[i] = { ...this.data.sessions[i], deleted: true, deletedAt: now(), updatedAt: now() }; // keep the data so it can be restored
       this.persist();
     },
     addReading(r) {
@@ -74,9 +74,36 @@
       if (i >= 0) this.data.odometerReadings[i] = rec; else this.data.odometerReadings.push(rec);
       this.persist();
     },
+    deleted() { return this.data.sessions.filter((s) => s.deleted).sort((a, b) => (b.deletedAt || b.updatedAt || '').localeCompare(a.deletedAt || a.updatedAt || '')); },
+    restoreSession(id, data) {
+      const i = this.data.sessions.findIndex((x) => x.id === id);
+      const base = data || (i >= 0 ? this.data.sessions[i] : null);
+      if (!base) return null;
+      const rec = { ...base, id, updatedAt: now() };
+      delete rec.deleted; delete rec.deletedAt;
+      if (i >= 0) this.data.sessions[i] = rec; else this.data.sessions.push(rec);
+      this.persist();
+      return rec;
+    },
+    // Records deleted by v1.4 or earlier kept no data. Look for their last full copy in the Gist's revision history.
+    async findInHistory(ids, onProgress) {
+      if (!this.dev.token || !this.dev.gistId) throw new Error('Sync is not set up on this device, so there is no history to search.');
+      const want = new Set(ids), found = {};
+      const commits = await this.gh('/gists/' + this.dev.gistId + '/commits?per_page=100');
+      for (let n = 0; n < commits.length && want.size; n++) {
+        onProgress && onProgress(n + 1, commits.length);
+        const g = await this.gh('/gists/' + this.dev.gistId + '/' + commits[n].version);
+        const f = g.files && g.files[GIST_FILE];
+        if (!f) continue;
+        let d;
+        try { d = JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content); } catch (e) { continue; }
+        for (const r of d.sessions || []) if (want.has(r.id) && !r.deleted && (r.start || r.kWh != null)) { found[r.id] = r; want.delete(r.id); }
+      }
+      return found;
+    },
     deleteReading(id) {
       const i = (this.data.odometerReadings || []).findIndex((x) => x.id === id);
-      if (i >= 0) this.data.odometerReadings[i] = { id, deleted: true, updatedAt: now() };
+      if (i >= 0) this.data.odometerReadings[i] = { ...this.data.odometerReadings[i], deleted: true, deletedAt: now(), updatedAt: now() };
       this.persist();
     },
     saveSettings(patch) {
@@ -98,7 +125,8 @@
     undoImport(b) {
       for (const e of b.entries) {
         const i = this.data.sessions.findIndex((x) => x.id === e.id);
-        const rec = e.before ? { ...e.before, updatedAt: now() } : { id: e.id, deleted: true, updatedAt: now() };
+        const cur = i >= 0 ? this.data.sessions[i] : { id: e.id };
+        const rec = e.before ? { ...e.before, updatedAt: now() } : { ...cur, deleted: true, deletedAt: now(), updatedAt: now() };
         if (i >= 0) this.data.sessions[i] = rec; else this.data.sessions.push(rec);
       }
       localStorage.setItem('ev.imports.v1', JSON.stringify(this.imports().filter((x) => x.at !== b.at)));
