@@ -1,0 +1,505 @@
+(function () {
+  'use strict';
+  const M = window.EVMetrics, S = window.EVStore, R = window.EVReader;
+  const $ = (sel, el = document) => el.querySelector(sel);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const eur = (v, dp = 2) => (v == null ? '–' : (v < 0 ? '−' : '') + '€' + Math.abs(v).toLocaleString('en-IE', { minimumFractionDigits: dp, maximumFractionDigits: dp }));
+  const n0 = (v) => (v == null ? '–' : Math.round(v).toLocaleString('en-IE'));
+  const n1 = (v, dp = 1) => (v == null ? '–' : v.toLocaleString('en-IE', { minimumFractionDigits: dp, maximumFractionDigits: dp }));
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const fmtDate = (s) => { const d = M.toDate(s); return d ? d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear() : 'No date'; };
+  const fmtTime = (s) => (s && s.length > 10 ? s.slice(11, 16) : '');
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const FIELDS = ['start', 'end', 'supplier', 'location', 'odoKm', 'startPct', 'endPct', 'kWh', 'cost', 'notes'];
+  const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
+
+  let view = 'dash';
+  let charts = [];
+  let dashRange = 'all';
+
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.classList.add('on');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2600);
+  }
+  function show(v) {
+    view = v;
+    document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+    document.querySelectorAll('section.view').forEach((s) => s.classList.toggle('on', s.id === 'v-' + v));
+    render();
+    window.scrollTo(0, 0);
+  }
+  $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) show(b.dataset.v); });
+  document.addEventListener('click', (e) => { const a = e.target.closest('[data-go]'); if (a) { e.preventDefault(); show(a.dataset.go); } });
+
+  function knownSuppliers() {
+    const set = new Set(['ESB', 'Applegreen', 'GoCharge', 'EasyGo/EZO']);
+    S.sessions().forEach((s) => s.supplier && set.add(s.supplier));
+    return [...set];
+  }
+  function knownLocations(supplier) {
+    const set = new Set();
+    S.sessions().forEach((s) => s.location && (!supplier || s.supplier === supplier) && set.add(s.location));
+    return [...set].sort();
+  }
+
+  // ================= Dashboard =================
+  function delta(cur, prev, lowerIsBetter, fmt) {
+    if (cur == null || prev == null || !prev) return '';
+    const p = (cur - prev) / prev * 100;
+    const good = lowerIsBetter ? p < 0 : p > 0;
+    const col = Math.abs(p) < 1 ? 'var(--text-secondary)' : good ? 'var(--good)' : 'var(--bad)';
+    return `<span class="delta" style="color:${col}">${p > 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}%</span> <span>vs ${fmt(prev)} prior 12 months</span>`;
+  }
+  function tile(lab, val, sub) { return `<div class="tile"><div class="lab">${lab}</div><div class="val">${val}</div><div class="sub">${sub || ''}</div></div>`; }
+
+  function renderDash() {
+    const el = $('#v-dash');
+    charts.forEach((c) => c.destroy()); charts = [];
+    const st = S.settings();
+    const data = S.view();
+    if (!data.sessions.length) {
+      el.innerHTML = `<div class="card empty"><h2>No charging data yet</h2><p class="muted">Import your history in Settings, or add your first charge.</p>
+        <div class="row" style="justify-content:center"><a class="btn primary" data-go="settings" href="#">Import history</a><a class="btn" data-go="add" href="#">Add a charge</a></div></div>`;
+      return;
+    }
+    const c = M.compute(data, st);
+    const g = M.findGaps(data, st);
+    const L = c.last12, P = c.prev12, life = c.life;
+    const missing = g.gaps.filter((x) => x.important).length;
+    let banner = '';
+    if (L.missingCost || missing) {
+      banner = `<div class="banner">${L.missingCost ? `${L.missingCost} charge${L.missingCost > 1 ? 's' : ''} in the last 12 months ${L.missingCost > 1 ? 'have' : 'has'} no cost, so recent spend and cost per 100 km read low. ` : ''}<a href="#" data-go="gaps">Fill ${missing} gap${missing === 1 ? '' : 's'}</a></div>`;
+    }
+    if (g.daysSinceLast > 21) banner += `<div class="banner">Last charge logged ${g.daysSinceLast} days ago (${fmtDate(c.last.toISOString())}). <a href="#" data-go="add">Add recent charges</a></div>`;
+
+    const saving = life.petrol - life.spend;
+    el.innerHTML = `${banner}
+      <h2>Last 12 months</h2>
+      <div class="tiles">
+        ${tile('Cost per 100 km', eur(L.per100), delta(L.per100, P.per100, true, (v) => eur(v)))}
+        ${tile('Average price paid per kWh', eur(L.perKWh, 3), delta(L.perKWh, P.perKWh, true, (v) => eur(v, 3)))}
+        ${tile('Spend', eur(L.spend, 0), `${eur(L.spend / 12, 0)} a month · ${L.n} charges`)}
+        ${tile('Distance', n0(L.km) + '<small> km</small>', `${n0(L.km / 52)} km a week`)}
+        ${tile('Efficiency', n1(L.kmPerKWh) + '<small> km/kWh</small>', delta(L.kmPerKWh, P.kmPerKWh, false, (v) => n1(v)))}
+        ${tile('Average cost per charge', eur(L.perCharge), `${n0(L.kWh / (L.n || 1))} kWh a charge`)}
+      </div>
+      <h2>Since July 2022</h2>
+      <div class="tiles">
+        ${tile('Saved vs ' + esc(st.petrolCar.split(' ').slice(0, 2).join(' ')), eur(saving, 0), `Petrol ${eur(life.petrol, 0)} vs EV ${eur(life.spend, 0)}`)}
+        ${tile('Cost per 100 km', eur(life.per100), `${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}: ${eur(c.petrolPer100)}`)}
+        ${tile('Total spend', eur(life.spend, 0), `${n0(life.kWh)} kWh · ${c.rows.length} charges`)}
+        ${tile('Odometer', n0(c.lastOdo) + '<small> km</small>', `${n1(life.kmPerKWh)} km/kWh lifetime`)}
+      </div>
+      <div class="row" style="margin-top:20px"><div class="seg" id="range">
+        ${[['all', 'All time'], ['3y', '3 years'], ['1y', '12 months']].map(([k, t]) => `<button data-r="${k}" class="${dashRange === k ? 'on' : ''}">${t}</button>`).join('')}
+      </div></div>
+      <div class="charts" style="margin-top:10px">
+        <div class="card chart"><h3>Monthly spend</h3><p>Euro spent on charging each month</p><div class="canvas"><canvas id="cSpend"></canvas></div></div>
+        <div class="card chart"><h3>Cost per 100 km, rolling 12 months</h3><p>What driving costs you, smoothed over the year to remove seasonal swings. Dashed line: ${esc(st.petrolCar)} on petrol</p><div class="canvas"><canvas id="c100"></canvas></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}</span></div></div>
+        <div class="card chart"><h3>Price paid per kWh</h3><p>Each dot is one paid charge. Free charges are left out</p><div class="canvas"><canvas id="cKWh"></canvas></div><div class="legend" id="kwhLegend"></div></div>
+        <div class="card chart"><h3>Cumulative cost: EV vs petrol</h3><p>Running total of what you spent, against the same distance in the ${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}</p><div class="canvas"><canvas id="cCum"></canvas></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}</span></div></div>
+        <div class="card chart"><h3>Efficiency by month of year</h3><p>Average km per kWh, all years combined. Winter costs range</p><div class="canvas"><canvas id="cSeason"></canvas></div></div>
+        <div class="card chart"><h3>Spend by supplier</h3><p>All-time euro spent with each network</p><div class="canvas"><canvas id="cSup"></canvas></div></div>
+      </div>
+      <h2>Year by year</h2>
+      <div class="card scroll"><table><thead><tr><th>Year</th><th>Charges</th><th>km</th><th>kWh</th><th>Spend</th><th>€/kWh paid</th><th>€/100 km</th><th>km/kWh</th><th>Saved vs petrol</th></tr></thead><tbody>
+        ${c.years.slice().reverse().map((y) => `<tr><td>${y.year}${y.missingCost ? ` <span class="est" title="${y.missingCost} charges with no cost">${y.missingCost} missing</span>` : ''}</td><td>${y.n}</td><td>${n0(y.km)}</td><td>${n0(y.kWh)}</td><td>${eur(y.spend, 0)}</td><td>${eur(y.perKWh, 3)}</td><td>${eur(y.per100)}</td><td>${n1(y.kmPerKWh)}</td><td>${eur(y.petrol - y.spend, 0)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <h2>Suppliers</h2>
+      <div class="card scroll"><table><thead><tr><th>Supplier</th><th>Charges</th><th>kWh</th><th>Spend</th><th>Average €/kWh</th><th>Last price paid</th></tr></thead><tbody>
+        ${c.suppliers.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.n}</td><td>${n0(s.kWh)}</td><td>${eur(s.spend, 0)}</td><td>${s.perKWh == null ? 'Free' : eur(s.perKWh, 3)}</td><td>${s.lastPrice ? eur(s.lastPrice, 3) + ' <span class="muted">(' + fmtDate(s.last.toISOString()).replace(/^\d+ /, '') + ')</span>' : '–'}</td></tr>`).join('')}
+      </tbody></table></div>`;
+
+    $('#range').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { dashRange = b.dataset.r; renderDash(); } });
+    drawCharts(c, st);
+  }
+
+  function drawCharts(c, st) {
+    const now = new Date();
+    const from = dashRange === '1y' ? new Date(now.getFullYear() - 1, now.getMonth() + 1, 1) : dashRange === '3y' ? new Date(now.getFullYear() - 3, now.getMonth() + 1, 1) : new Date(0);
+    const months = c.months.filter((m) => m.date >= from);
+    const lab = months.map((m) => MONTHS[m.date.getMonth()] + ' ' + String(m.date.getFullYear()).slice(2));
+    const s1 = css('--series-1'), s2 = css('--series-2'), s3 = css('--series-3'), grid = css('--grid'), ink2 = css('--text-secondary'), surf = css('--surface-1');
+    Chart.defaults.color = ink2;
+    Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+    Chart.defaults.font.size = 11;
+    const base = (yTitle, yFmt) => ({
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => ' ' + (ctx.dataset.label ? ctx.dataset.label + ': ' : '') + yFmt(ctx.parsed.y) } } },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: innerWidth < 600 ? 5 : 8 } },
+        y: { grid: { color: grid }, border: { display: false }, beginAtZero: true, title: { display: false, text: yTitle }, ticks: { callback: (v) => yFmt(v) } },
+      },
+    });
+    const line = (label, data, color, extra) => ({ label, data, borderColor: color, backgroundColor: color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.25, spanGaps: true, ...extra });
+
+    charts.push(new Chart($('#cSpend'), {
+      type: 'bar',
+      data: { labels: lab, datasets: [{ label: 'Spend', data: months.map((m) => +m.spend.toFixed(2)), backgroundColor: s1, borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 18 }] },
+      options: base('€', (v) => '€' + Math.round(v)),
+    }));
+
+    const roll = months.map((m) => (m.roll12 == null ? null : +m.roll12.toFixed(2)));
+    charts.push(new Chart($('#c100'), {
+      type: 'line',
+      data: { labels: lab, datasets: [line('Your EV', roll, s1), line('Petrol', months.map(() => +c.petrolPer100.toFixed(2)), s2, { borderDash: [6, 4], pointHoverRadius: 0 })] },
+      options: base('€ per 100 km', (v) => '€' + Number(v).toFixed(2)),
+    }));
+
+    // Price per kWh scatter: ESB, Applegreen, then everyone else (three fixed slots).
+    const slot = (sup) => (sup === 'ESB' ? 0 : sup === 'Applegreen' ? 1 : 2);
+    const names = ['ESB', 'Applegreen', 'Other networks'], cols = [s1, s3, s2];
+    const sets = [[], [], []];
+    for (const r of c.rows) if (r.date && r.date >= from && r.cost > 0 && r.costPerKWh) sets[slot(r.s.supplier)].push({ x: +r.date, y: +r.costPerKWh.toFixed(3), sup: r.s.supplier, loc: r.s.location });
+    charts.push(new Chart($('#cKWh'), {
+      type: 'scatter',
+      data: { datasets: sets.map((d, i) => ({ label: names[i], data: d, backgroundColor: cols[i], borderColor: surf, borderWidth: 2, pointRadius: 5, pointHoverRadius: 7 })) },
+      options: {
+        ...base('€/kWh', (v) => '€' + Number(v).toFixed(2)),
+        interaction: { mode: 'nearest', intersect: true },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => ` ${ctx.raw.sup || 'Unknown'}, ${ctx.raw.loc || ''}: €${ctx.raw.y.toFixed(3)}/kWh, ${fmtDate(new Date(ctx.raw.x).toISOString())}` } } },
+        scales: {
+          x: { type: 'linear', grid: { display: false }, ticks: { maxTicksLimit: innerWidth < 600 ? 4 : 7, callback: (v) => { const d = new Date(v); return MONTHS[d.getMonth()] + ' ' + String(d.getFullYear()).slice(2); } } },
+          y: { grid: { color: grid }, border: { display: false }, beginAtZero: true, ticks: { callback: (v) => '€' + Number(v).toFixed(2) } },
+        },
+      },
+    }));
+    $('#kwhLegend').innerHTML = names.map((n, i) => `<span><i style="background:${cols[i]}"></i>${n}</span>`).join('');
+
+    charts.push(new Chart($('#cCum'), {
+      type: 'line',
+      data: { labels: lab, datasets: [line('Your EV', months.map((m) => Math.round(m.cumEV)), s1), line('Petrol', months.map((m) => Math.round(m.cumPetrol)), s2)] },
+      options: base('€', (v) => '€' + Math.round(v).toLocaleString('en-IE')),
+    }));
+
+    charts.push(new Chart($('#cSeason'), {
+      type: 'bar',
+      data: { labels: MONTHS, datasets: [{ label: 'km/kWh', data: c.season.map((s) => (s.kmPerKWh == null ? null : +s.kmPerKWh.toFixed(2))), backgroundColor: s1, borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 22 }] },
+      options: base('km/kWh', (v) => Number(v).toFixed(1)),
+    }));
+
+    const sup = c.suppliers.filter((s) => s.spend > 0);
+    const supChart = base('€', (v) => '€' + Math.round(v).toLocaleString('en-IE'));
+    supChart.indexAxis = 'y';
+    supChart.scales = { x: { grid: { color: grid }, border: { display: false }, beginAtZero: true, ticks: { callback: (v) => '€' + v } }, y: { grid: { display: false } } };
+    supChart.plugins.tooltip.callbacks.label = (ctx) => ' €' + Math.round(ctx.parsed.x).toLocaleString('en-IE');
+    charts.push(new Chart($('#cSup'), {
+      type: 'bar',
+      data: { labels: sup.map((s) => s.name), datasets: [{ data: sup.map((s) => Math.round(s.spend)), backgroundColor: s1, borderRadius: { topRight: 4, bottomRight: 4 }, borderSkipped: 'left', maxBarThickness: 18 }] },
+      options: supChart,
+    }));
+  }
+
+  // ================= Session form =================
+  function sessionForm(s, opts = {}) {
+    s = s || {};
+    const est = new Set(s.estimated || []);
+    const v = (k) => (s[k] == null ? '' : esc(s[k]));
+    const startVal = s.start ? (s.start.length === 10 ? s.start + 'T00:00' : s.start) : '';
+    const sup = knownSuppliers(), locs = knownLocations();
+    return `<form class="card sform" data-id="${esc(s.id || '')}">
+      ${opts.title ? `<h4 style="margin:0 0 10px">${opts.title}</h4>` : ''}
+      <div class="grid">
+        <label>Start<input type="datetime-local" name="start" value="${esc(startVal)}" required class="${est.has('start') ? 'est' : ''}"></label>
+        <label>End<input type="datetime-local" name="end" value="${v('end')}"></label>
+        <label>Supplier<input name="supplier" list="dlSup" value="${v('supplier')}"></label>
+        <label>Location<input name="location" list="dlLoc" value="${v('location')}"></label>
+        <label>Odometer (km)<input name="odoKm" type="number" inputmode="numeric" step="1" value="${v('odoKm')}" class="${est.has('odoKm') ? 'est' : ''}"></label>
+        <label>Battery at start (%)<input name="startPct" type="number" inputmode="numeric" min="0" max="100" value="${v('startPct')}"></label>
+        <label>Battery at end (%)<input name="endPct" type="number" inputmode="numeric" min="0" max="100" value="${v('endPct')}"></label>
+        <label>Energy (kWh)<input name="kWh" type="number" inputmode="decimal" step="0.001" value="${v('kWh')}" class="${est.has('kWh') ? 'est' : ''}"></label>
+        <label>Cost (€)<input name="cost" type="number" inputmode="decimal" step="0.01" value="${v('cost')}" class="${est.has('cost') ? 'est' : ''}"></label>
+      </div>
+      <label style="margin-top:10px">Notes<textarea name="notes">${v('notes')}</textarea></label>
+      <datalist id="dlSup">${sup.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+      <datalist id="dlLoc">${locs.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+      ${est.size ? `<div class="preview"><span class="est">Shaded</span> fields are estimates. Typing a real value replaces the estimate.</div>` : ''}
+      <div class="preview" data-preview></div>
+      <div class="row">
+        <button class="btn primary" type="submit">${opts.saveLabel || 'Save'}</button>
+        ${opts.cancel ? '<button class="btn" type="button" data-cancel>Cancel</button>' : ''}
+        ${s.id && !opts.noDelete ? '<button class="btn danger" type="button" data-delete style="margin-left:auto">Delete</button>' : ''}
+      </div>
+    </form>`;
+  }
+  function readForm(form, original) {
+    const fd = new FormData(form);
+    const out = { ...(original || {}) };
+    const est = new Set(out.estimated || []);
+    for (const k of FIELDS) {
+      let val = (fd.get(k) || '').toString().trim();
+      if (NUMERIC.includes(k)) val = val === '' ? null : Number(val);
+      if (k === 'start' && val && val.endsWith('T00:00') && original && original.start && original.start.length === 10) val = val.slice(0, 10);
+      if (val === '' || val == null) delete out[k]; else out[k] = val;
+      if (original && String(original[k] ?? '') !== String(out[k] ?? '')) est.delete(k);
+    }
+    if (est.size) out.estimated = [...est]; else delete out.estimated;
+    return out;
+  }
+  function wireForm(form, original, onDone) {
+    const prev = () => {
+      const s = readForm(form, original);
+      const bits = [];
+      if (s.kWh > 0 && s.cost != null) bits.push(`€${(s.cost / s.kWh).toFixed(3)} per kWh`);
+      if (s.start && s.end && s.end > s.start) { const m = (new Date(s.end) - new Date(s.start)) / 60000; bits.push(`${Math.floor(m / 60)}h ${Math.round(m % 60)}m`); if (s.kWh) bits.push(`${(s.kWh / (m / 60)).toFixed(1)} kW average`); }
+      if (s.startPct != null && s.endPct != null) bits.push(`+${s.endPct - s.startPct}% battery`);
+      $('[data-preview]', form).textContent = bits.join(' · ');
+    };
+    form.addEventListener('input', prev); prev();
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const s = readForm(form, original);
+      if (s.startPct != null && s.endPct != null && s.endPct < s.startPct) { toast('End battery % is lower than start'); return; }
+      const rec = S.upsertSession(s);
+      toast('Saved');
+      onDone && onDone(rec);
+    });
+    const del = $('[data-delete]', form);
+    if (del) del.addEventListener('click', () => { if (confirm('Delete this charge?')) { S.deleteSession(original.id); toast('Deleted'); onDone && onDone(null); } });
+    const can = $('[data-cancel]', form);
+    if (can) can.addEventListener('click', () => onDone && onDone(null));
+  }
+
+  // ================= Add =================
+  let pending = []; // sessions read from screenshots, awaiting review
+  function renderAdd() {
+    const el = $('#v-add');
+    const last = M.ordered(S.sessions()).filter((s) => s.start).pop() || {};
+    const draft = { supplier: last.supplier, location: last.location, start: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) };
+    el.innerHTML = `
+      <div class="card">
+        <h2>From your charging app</h2>
+        <p class="muted small">Take a screenshot of the session receipt or history screen in ESB, EZO, GoCharge or Applegreen, then choose it here. You can pick several at once. You'll check every figure before it's saved.</p>
+        <label class="btn primary big" style="text-align:center">Choose screenshots<input id="shots" type="file" accept="image/*" multiple hidden></label>
+        <div id="readStatus" class="preview"></div>
+      </div>
+      <div id="review"></div>
+      <h2>Type it in</h2>
+      ${sessionForm(draft, { saveLabel: 'Save charge' })}
+      <h2>Odometer reading only</h2>
+      <form class="card" id="odoForm"><div class="grid">
+        <label>Date<input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+        <label>Odometer (km)<input type="number" name="odoKm" inputmode="numeric" required></label>
+      </div><div class="row"><button class="btn" type="submit">Save reading</button></div>
+      <p class="muted small">Useful when you can't log a charge straight away: it keeps distance and cost per km accurate.</p></form>`;
+    wireForm($('.sform', el), draft, () => renderAdd());
+    $('#odoForm').addEventListener('submit', (e) => {
+      e.preventDefault(); const f = new FormData(e.target);
+      S.addReading({ date: f.get('date'), odoKm: Number(f.get('odoKm')) }); toast('Reading saved'); renderAdd();
+    });
+    $('#shots').addEventListener('change', async (e) => {
+      const files = e.target.files; if (!files.length) return;
+      $('#readStatus').textContent = `Reading ${files.length} screenshot${files.length > 1 ? 's' : ''}…`;
+      try {
+        const found = await R.read(files, S.dev.anthropicKey, knownSuppliers());
+        pending = found.map((f) => ({ ...f, _key: Math.random().toString(36).slice(2) }));
+        $('#readStatus').textContent = found.length ? `Found ${found.length} charge${found.length > 1 ? 's' : ''}. Check each one below.` : 'No charging sessions found in those screenshots.';
+        renderReview();
+      } catch (err) { $('#readStatus').textContent = err.message; }
+      e.target.value = '';
+    });
+    renderReview();
+  }
+  // Match a read session to an existing one: same day and same (or blank) supplier.
+  function matchExisting(p) {
+    if (!p.start) return null;
+    const day = p.start.slice(0, 10);
+    return S.sessions().find((s) => s.start && s.start.slice(0, 10) === day && (!s.supplier || !p.supplier || s.supplier === p.supplier)) || null;
+  }
+  function renderReview() {
+    const box = $('#review'); if (!box) return;
+    box.innerHTML = '';
+    pending.forEach((p) => {
+      const match = matchExisting(p);
+      const rec = {};
+      for (const k of ['supplier', 'location', 'start', 'end', 'kWh', 'cost', 'startPct', 'endPct']) if (p[k] != null) rec[k] = p[k];
+      let base, title;
+      if (match) {
+        base = { ...match };
+        // Fill blanks and replace estimates; never overwrite real figures without the user seeing them.
+        const est = new Set(match.estimated || []);
+        for (const k in rec) if (base[k] == null || est.has(k) || (k === 'start' && base.start.length === 10)) { base[k] = rec[k]; est.delete(k); }
+        base.estimated = [...est];
+        title = `Matches your ${fmtDate(match.start)} charge${match.supplier ? ' at ' + esc(match.supplier) : ''}: blanks filled in`;
+      } else {
+        const last = M.ordered(S.sessions()).filter((s) => s.start).pop() || {};
+        base = rec; title = 'New charge';
+        if (!base.supplier && last.supplier) base.supplier = last.supplier;
+      }
+      if (p.note || p.confidence !== 'high') base.notes = [base.notes, p.note, p.confidence !== 'high' ? `Read from screenshot (${p.confidence} confidence)` : ''].filter(Boolean).join('. ');
+      const wrap = document.createElement('div');
+      wrap.innerHTML = sessionForm(base, { title, saveLabel: match ? 'Update charge' : 'Save charge', cancel: true, noDelete: true });
+      box.appendChild(wrap);
+      wireForm($('form', wrap), match || null, () => { pending = pending.filter((x) => x._key !== p._key); renderReview(); });
+      if (!match) { const f = $('form', wrap); f.dataset.id = ''; }
+    });
+  }
+
+  // ================= Sessions =================
+  let sessYear = null, editing = null;
+  function renderSessions() {
+    const el = $('#v-sessions');
+    const rows = M.derive(S.sessions(), S.settings()).reverse();
+    if (!rows.length) { el.innerHTML = '<div class="card empty muted">No charges yet.</div>'; return; }
+    const years = [...new Set(rows.map((r) => (r.date ? r.date.getFullYear() : 'No date')))];
+    if (sessYear == null || !years.includes(sessYear)) sessYear = years[0];
+    const list = rows.filter((r) => (r.date ? r.date.getFullYear() : 'No date') === sessYear);
+    const estMark = (r, k, txt) => ((r.s.estimated || []).includes(k) ? `<span class="est" title="Estimate">≈${txt}</span>` : txt);
+    el.innerHTML = `
+      ${editing ? '<div id="editBox"></div>' : ''}
+      <div class="row" style="margin-top:0"><div class="seg" id="years">${years.map((y) => `<button data-y="${y}" class="${y === sessYear ? 'on' : ''}">${y}</button>`).join('')}</div>
+      <a class="btn" data-go="add" href="#" style="margin-left:auto">+ Add</a></div>
+      <div class="card scroll" style="margin-top:10px"><table><thead><tr><th>Date</th><th>Supplier</th><th>Odometer</th><th>Battery</th><th>kWh</th><th>Cost</th><th>€/kWh</th><th>km since last</th><th>km/kWh</th></tr></thead><tbody>
+      ${list.map((r) => `<tr class="click" data-id="${esc(r.s.id)}"><td>${fmtDate(r.s.start)} <span class="muted">${fmtTime(r.s.start)}</span></td><td>${esc(r.s.supplier || '–')}<div class="muted small">${esc(r.s.location || '')}</div></td>
+        <td>${estMark(r, 'odoKm', n0(r.s.odoKm))}</td><td>${r.s.startPct ?? '–'}→${r.s.endPct ?? '–'}%</td><td>${estMark(r, 'kWh', n1(r.kWh, 1))}</td><td>${estMark(r, 'cost', r.cost === 0 ? 'Free' : eur(r.cost))}</td>
+        <td>${r.costPerKWh && r.cost > 0 ? eur(r.costPerKWh, 3) : '–'}</td><td>${n0(r.km)}</td><td>${n1(r.kmPerKWh)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <h2>Odometer readings</h2>
+      <div class="card">${S.readings().length ? S.readings().map((r) => `<div class="row" style="margin:4px 0">${r.date ? fmtDate(r.date) : '<span class="est">No date</span>'}: ${n0(r.odoKm)} km <span class="muted small">${esc(r.note || '')}</span><button class="btn small" data-delr="${esc(r.id)}" style="margin-left:auto;padding:4px 10px">Remove</button></div>`).join('') : '<span class="muted">None</span>'}</div>`;
+    $('#years').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { sessYear = isNaN(b.dataset.y) ? b.dataset.y : Number(b.dataset.y); renderSessions(); } });
+    el.querySelectorAll('tr.click').forEach((tr) => tr.addEventListener('click', () => { editing = tr.dataset.id; renderSessions(); window.scrollTo(0, 0); }));
+    el.querySelectorAll('[data-delr]').forEach((b) => b.addEventListener('click', () => { if (confirm('Remove this reading?')) S.deleteReading(b.dataset.delr); }));
+    if (editing) {
+      const s = S.sessions().find((x) => x.id === editing);
+      if (!s) { editing = null; return renderSessions(); }
+      $('#editBox').innerHTML = sessionForm(s, { title: 'Edit charge', cancel: true });
+      wireForm($('#editBox form'), s, () => { editing = null; renderSessions(); });
+    }
+  }
+
+  // ================= Gaps =================
+  function renderGaps() {
+    const el = $('#v-gaps');
+    const g = M.findGaps(S.view(), S.settings());
+    const imp = g.gaps.filter((x) => x.important);
+    const timesOnly = g.gaps.filter((x) => !x.important);
+    const label = { date: 'No date', odometer: 'No odometer', supplier: 'No supplier', kWh: 'No kWh', cost: 'No cost', times: 'No times' };
+    el.innerHTML = `
+      ${g.unlogged ? `<div class="banner">Your odometer reached ${n0(g.unlogged.toKm)} km, but the last logged charge was at ${n0(g.unlogged.fromKm)} km (${fmtDate(g.unlogged.since.toISOString())}). That's about ${g.unlogged.estCharges} charge${g.unlogged.estCharges === 1 ? '' : 's'} missing. Screenshot your recent history in each app and <a href="#" data-go="add">add them</a>.</div>` : ''}
+      <div class="card"><b>${imp.length} charge${imp.length === 1 ? '' : 's'} with missing figures.</b>
+        <p class="muted small" style="margin:6px 0 0">Best fix: find the session in the supplier's app and upload a screenshot, which fills in the real figures. If it's no longer there, apply the estimate. Estimates are shaded wherever they appear, so you can always tell them apart. ${g.perPct.value ? `Your charges typically put in ${(g.perPct.value * 100).toFixed(1)} kWh per full battery (from ${g.perPct.n} complete sessions).` : ''}</p>
+        ${imp.some((x) => Object.keys(x.fix).length) ? '<div class="row"><button class="btn" id="applyAll">Apply all estimates</button></div>' : ''}
+      </div>
+      ${imp.map((x) => `<div class="card gap" data-id="${esc(x.id)}">
+        <h4>${fmtDate(x.session.start)}${x.session.supplier ? ' · ' + esc(x.session.supplier) : ''}${x.session.odoKm != null ? ' · ' + n0(x.session.odoKm) + ' km' : ''}</h4>
+        <div class="chips">${x.missing.map((m) => `<span class="${m === 'times' ? '' : 'imp'}">${label[m]}</span>`).join('')}</div>
+        ${Object.keys(x.fix).length ? `<div class="small">Suggested: ${Object.entries(x.fix).map(([k, v]) => `<b>${k === 'cost' ? eur(v) : k === 'kWh' ? n1(v, 1) + ' kWh' : k === 'odoKm' ? n0(v) + ' km' : fmtDate(v)}</b>`).join(', ')}<div class="muted">${x.why.map(esc).join('; ')}</div></div>` : '<div class="small muted">No estimate possible. Fill this in from the app or your bank statement.</div>'}
+        <div class="row">${Object.keys(x.fix).length ? '<button class="btn primary" data-apply>Apply estimate</button>' : ''}<button class="btn" data-edit>Edit</button></div>
+      </div>`).join('')}
+      ${timesOnly.length ? `<details class="card"><summary>${timesOnly.length} charges have a date but no start and end times</summary><p class="muted small">Times only matter for charging speed. Add them if the app still shows them; otherwise leave them.</p>
+        ${timesOnly.map((x) => `<div class="row" style="margin:4px 0">${fmtDate(x.session.start)} · ${esc(x.session.supplier || '')} <button class="btn" data-editid="${esc(x.id)}" style="margin-left:auto;padding:4px 10px">Edit</button></div>`).join('')}</details>` : ''}`;
+    const apply = (x) => {
+      const s = { ...x.session, ...x.fix, estimated: [...new Set([...(x.session.estimated || []), ...Object.keys(x.fix)])] };
+      S.upsertSession(s);
+    };
+    el.querySelectorAll('.gap').forEach((card) => {
+      const x = imp.find((y) => y.id === card.dataset.id);
+      const a = $('[data-apply]', card); if (a) a.addEventListener('click', () => { apply(x); toast('Estimate applied'); });
+      $('[data-edit]', card).addEventListener('click', () => { editing = x.id; sessYear = M.toDate(x.session.start)?.getFullYear() ?? 'No date'; show('sessions'); });
+    });
+    el.querySelectorAll('[data-editid]').forEach((b) => b.addEventListener('click', () => { const s = S.sessions().find((y) => y.id === b.dataset.editid); editing = s.id; sessYear = M.toDate(s.start).getFullYear(); show('sessions'); }));
+    const all = $('#applyAll'); if (all) all.addEventListener('click', () => {
+      if (!confirm('Apply every suggested estimate? You can still overwrite any of them later.')) return;
+      imp.filter((x) => Object.keys(x.fix).length).forEach(apply); toast('Estimates applied');
+    });
+  }
+
+  // ================= Settings =================
+  function renderSettings() {
+    const el = $('#v-settings');
+    const st = S.settings(), dev = S.dev;
+    el.innerHTML = `
+      <h2>Sync across devices</h2>
+      <form class="card" id="syncForm">
+        <p class="small muted" style="margin-top:0">Your data is saved in a secret Gist on your GitHub account. Each save is a version you can restore from GitHub. Enter the same token on each device; the app finds the Gist itself.</p>
+        <label>GitHub token (gist permission only)<input name="token" type="password" autocomplete="off" value="${esc(dev.token || '')}" placeholder="github_pat_… or ghp_…"></label>
+        <label style="margin-top:10px">Gist ID <span class="muted">(filled in automatically)</span><input name="gistId" value="${esc(dev.gistId || '')}"></label>
+        <div class="row"><button class="btn primary">Save and sync</button>${dev.gistId ? `<a class="btn" target="_blank" rel="noopener" href="https://gist.github.com/${esc(dev.gistId)}/revisions">Version history</a>` : ''}</div>
+      </form>
+      <h2>Screenshot reading</h2>
+      <form class="card" id="keyForm">
+        <p class="small muted" style="margin-top:0">Screenshots are read by Claude using your own Anthropic API key. The key stays on this device: enter it on each phone or computer you use. Reading one screenshot costs about €0.01–0.03.</p>
+        <label>Anthropic API key<input name="anthropicKey" type="password" autocomplete="off" value="${esc(dev.anthropicKey || '')}" placeholder="sk-ant-…"></label>
+        <div class="row"><button class="btn primary">Save key</button></div>
+      </form>
+      <h2>Car and comparison</h2>
+      <form class="card" id="carForm"><div class="grid">
+        <label>Usable battery (kWh)<input name="batteryKWh" type="number" step="0.1" value="${st.batteryKWh}"></label>
+        <label>Petrol car to compare<input name="petrolCar" value="${esc(st.petrolCar)}"></label>
+        <label>Its fuel use (L/100 km)<input name="petrolLper100" type="number" step="0.1" value="${st.petrolLper100}"></label>
+        <label>Petrol price (€/L)<input name="petrolPrice" type="number" step="0.01" value="${st.petrolPrice}"></label>
+        <label>Cost before the log began (€)<input name="costBeforeLog" type="number" step="0.01" value="${st.costBeforeLog}"></label>
+      </div><div class="row"><button class="btn primary">Save</button></div></form>
+      <h2>Import and export</h2>
+      <div class="card">
+        <p class="small muted" style="margin-top:0">Import adds records and never deletes. Importing the same file twice does not create duplicates.</p>
+        <div class="row" style="margin-top:0">
+          <label class="btn">Import JSON<input type="file" id="impJson" accept=".json,application/json" hidden></label>
+          <button class="btn" id="expJson">Download backup (JSON)</button>
+          <button class="btn" id="expCsv">Download CSV</button>
+        </div>
+      </div>
+      <p class="muted small">${S.sessions().length} charges stored on this device.</p>`;
+    $('#syncForm').addEventListener('submit', async (e) => {
+      e.preventDefault(); const f = new FormData(e.target);
+      S.setDevice({ token: f.get('token').trim(), gistId: f.get('gistId').trim() });
+      await S.pull(); renderSettings(); toast(S.sync.state === 'ok' ? 'Synced' : S.sync.message);
+    });
+    $('#keyForm').addEventListener('submit', (e) => { e.preventDefault(); S.setDevice({ anthropicKey: new FormData(e.target).get('anthropicKey').trim() }); toast('Key saved on this device'); });
+    $('#carForm').addEventListener('submit', (e) => {
+      e.preventDefault(); const f = new FormData(e.target);
+      S.saveSettings({ batteryKWh: +f.get('batteryKWh'), petrolCar: f.get('petrolCar'), petrolLper100: +f.get('petrolLper100'), petrolPrice: +f.get('petrolPrice'), costBeforeLog: +f.get('costBeforeLog') });
+      toast('Saved');
+    });
+    $('#impJson').addEventListener('change', async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      try { const added = S.importData(JSON.parse(await file.text())); toast(`Imported: ${added} new charges`); renderSettings(); }
+      catch (err) { toast('Could not read that file'); }
+    });
+    const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); };
+    $('#expJson').addEventListener('click', () => download(`ev-tracker-${new Date().toISOString().slice(0, 10)}.json`, S.exportJSON(), 'application/json'));
+    $('#expCsv').addEventListener('click', () => {
+      const cols = ['start', 'end', 'supplier', 'location', 'odoKm', 'startPct', 'endPct', 'kWh', 'cost', 'notes', 'estimated'];
+      const q = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+      const lines = [cols.join(',')].concat(M.ordered(S.sessions()).map((s) => cols.map((k) => q(Array.isArray(s[k]) ? s[k].join(' ') : s[k])).join(',')));
+      download(`ev-tracker-${new Date().toISOString().slice(0, 10)}.csv`, lines.join('\n'), 'text/csv');
+    });
+  }
+
+  // ================= Shell =================
+  function renderSync() {
+    const el = $('#syncState'), s = S.sync;
+    el.className = s.state === 'error' ? 'error' : '';
+    el.textContent = !S.dev.token ? 'Not synced' : s.state === 'ok' ? 'Synced ' + (s.at ? s.at.toTimeString().slice(0, 5) : '') : s.message;
+  }
+  function renderBadge() {
+    const g = M.findGaps(S.view(), S.settings());
+    const n = g.gaps.filter((x) => x.important).length + (g.unlogged ? 1 : 0);
+    const b = document.querySelector('#nav [data-v="gaps"]');
+    b.innerHTML = 'Gaps' + (n ? `<span class="badge">${n}</span>` : '');
+  }
+  function render() {
+    renderSync(); renderBadge();
+    if (view === 'dash') renderDash();
+    if (view === 'add') renderAdd();
+    if (view === 'sessions') renderSessions();
+    if (view === 'gaps') renderGaps();
+    if (view === 'settings') renderSettings();
+  }
+  let lastSig = '';
+  S.on(() => {
+    const sig = JSON.stringify(S.data).length + ':' + S.data.sessions.length + ':' + (S.data.settings || {}).updatedAt;
+    renderSync();
+    if (sig !== lastSig) { lastSig = sig; if (view !== 'add' || !pending.length) render(); else renderBadge(); }
+  });
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => view === 'dash' && renderDash());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') S.pull(); });
+
+  render();
+  S.pull();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  window.EVApp = { show, render };
+})();
