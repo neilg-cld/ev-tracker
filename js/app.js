@@ -14,8 +14,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.4.0';
   const CHANGELOG = [
+    ['1.4.0', '2026-12-06', ['Screenshot reading tightened: the app\'s session ID is matched first, supplier names are standardised (ESB, ESB ecars and ecar connect are one supplier), and locations are mapped to the names you already use', 'Sessions are cross-checked against the totals printed on the screen, with an automatic second read if they do not add up', 'Sanity checks (date, kWh, price per kWh); doubtful rows are left unticked', 'Undo the last screenshot import', 'Duplicate finder on the Gaps page, with merge', 'Supplier and location names written by earlier versions are tidied automatically']],
     ['1.3.0', '2026-12-06', ['Gaps are re-checked every time you save a charge, screenshot or odometer reading, with a summary of what closed', 'Odometer estimates no longer guess beyond your latest reading: add a reading to unlock them', 'The unlogged-period warning clears once the missing charges are added']],
     ['1.2.0', '2026-12-06', ['Version number and What\'s new in Settings', 'One-tap backup download from Settings and the dashboard footer', 'You are told when the app has been updated']],
     ['1.1.0', '2026-12-06', ['Reads long scrolling history screenshots (e.g. Applegreen Charge history)', 'Each session is matched to your charges: fills gaps, new, differs or already recorded', 'Review list with tick boxes before anything is saved', 'Session IDs from the apps are stored, so re-importing never duplicates']],
@@ -320,6 +321,7 @@
     const draft = { supplier: last.supplier, location: last.location, start: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) };
     el.innerHTML = `
       ${gapReport ? `<div class="banner">${gapReport}</div>` : ''}
+      ${S.lastImport() ? `<div class="card small">Last screenshot import: ${fmtDate(S.lastImport().at)} ${new Date(S.lastImport().at).toTimeString().slice(0, 5)}, ${S.lastImport().saved} charge${S.lastImport().saved === 1 ? '' : 's'} saved. <button class="btn" id="undoImp" style="padding:4px 10px;margin-left:6px">Undo this import</button></div>` : ''}
       <div class="card">
         <h2>From your charging app</h2>
         <p class="muted small">Take a screenshot of the session receipt or history screen in ESB, EZO, GoCharge or Applegreen, then choose it here. Long scrolling screenshots of your whole history work best. You can pick several at once, and you'll check every figure before anything is saved.</p>
@@ -336,6 +338,7 @@
       </div><div class="row"><button class="btn" type="submit">Save reading</button></div>
       <p class="muted small">Useful when you can't log a charge straight away: it keeps distance and cost per km accurate.</p></form>`;
     wireForm($('.sform', el), draft, () => renderAdd());
+    if ($('#undoImp')) $('#undoImp').addEventListener('click', undoImport);
     $('#odoForm').addEventListener('submit', (e) => {
       e.preventDefault(); const f = new FormData(e.target);
       const before = gapSnapshot();
@@ -346,9 +349,10 @@
       gapReport = '';
       $('#readStatus').textContent = `Reading ${files.length} screenshot${files.length > 1 ? 's' : ''}…`;
       try {
-        const found = await R.read(files, S.dev.anthropicKey, knownSuppliers());
-        pending = found.map((f) => ({ ...f, _key: Math.random().toString(36).slice(2) }));
-        $('#readStatus').textContent = found.length ? `Found ${found.length} charge${found.length > 1 ? 's' : ''}. Check each one below.` : 'No charging sessions found in those screenshots.';
+        const res = await R.read(files, S.dev.anthropicKey);
+        readInfo = res;
+        pending = res.sessions;
+        $('#readStatus').textContent = pending.length ? `Found ${pending.length} charge${pending.length > 1 ? 's' : ''}${res.app && res.app !== 'Other' ? ' in ' + res.app : ''}. Check them below.` : 'No charging sessions found in those screenshots.';
         renderReview();
       } catch (err) { $('#readStatus').textContent = err.message; }
       e.target.value = '';
@@ -357,53 +361,79 @@
   }
   // Review list for sessions read from screenshots: each is classified against stored charges.
   const FIELD_LABEL = { supplier: 'supplier', location: 'location', start: 'date', time: 'start time', end: 'end time', kWh: 'kWh', cost: 'cost', startPct: 'start %', endPct: 'end %' };
+  function knownLocs() { return S.sessions().filter((x) => x.location).map((x) => ({ name: x.location, supplier: x.supplier })); }
+  let readInfo = null;
   function renderReview() {
     const box = $('#review'); if (!box) return;
     if (!pending.length) { box.innerHTML = ''; return; }
-    const items = pending.map((p) => ({ p, c: M.classify(S.data.sessions, p) }));
+    const items = M.classifyAll(S.data.sessions, pending, knownLocs());
+    items.forEach((x) => { x.flag = x.c.issues.length > 0 || x.p.confidence === 'low'; });
     const order = { fill: 0, new: 1, differs: 2, same: 3 };
     items.sort((a, b) => order[a.c.status] - order[b.c.status] || (b.p.start || '').localeCompare(a.p.start || ''));
     const count = (st) => items.filter((x) => x.c.status === st).length;
     const badge = { fill: '<span class="tag fill">Fills gaps</span>', new: '<span class="tag new">New</span>', differs: '<span class="tag diff">Differs</span>', same: '<span class="tag same">Already recorded</span>' };
     const fmtVal = (k, v) => (k === 'cost' ? eur(+v) : k === 'kWh' ? n1(+v, 2) + ' kWh' : k === 'start' || k === 'end' ? fmtDate(v) + ' ' + fmtTime(v) : esc(v));
+    const ck = readInfo && readInfo.check;
+    const checkLine = !ck || !ck.checked ? '<p class="small muted">The screen showed no totals to cross-check against, so check the figures carefully.</p>'
+      : ck.ok ? `<p class="small" style="color:var(--good)">✓ Cross-checked: these sessions add up to the totals on the screen (${ck.totals.kWh != null ? n1(ck.totals.kWh, 3) + ' kWh' : ''}${ck.totals.cost != null ? ', ' + eur(ck.totals.cost) : ''})${readInfo.attempts > 1 ? ', on the second read' : ''}.</p>`
+      : `<div class="banner">These sessions add up to ${n1(ck.sumKWh, 3)} kWh and ${eur(ck.sumCost)}, but the screen shows ${ck.totals.kWh != null ? n1(ck.totals.kWh, 3) + ' kWh' : '–'} and ${ck.totals.cost != null ? eur(ck.totals.cost) : '–'}. Something was misread or missed, even after a second read. Nothing is ticked: check each row against the app before saving.</div>`;
+    const allUnticked = ck && ck.checked && !ck.ok;
     box.innerHTML = `<div class="card">
       <h2 style="margin-top:0">Check before saving</h2>
-      <p class="small muted" style="margin-top:0">${[['fill', 'fill gaps in charges you already have'], ['new', 'are new'], ['differs', 'differ from what you recorded'], ['same', 'are already recorded']].filter(([k]) => count(k)).map(([k, t]) => `${count(k)} ${t}`).join(', ')}. Ticked rows will be saved. Where a figure differs, the app's value replaces yours only if you tick it.</p>
+      ${checkLine}
+      <p class="small muted" style="margin-top:0">${[['fill', 'fill gaps in charges you already have'], ['new', 'are new'], ['differs', 'differ from what you recorded'], ['same', 'are already recorded']].filter(([k]) => count(k)).map(([k, t]) => `${count(k)} ${t}`).join(', ')}. Ticked rows will be saved. Where a figure differs, the app's value replaces yours only if you tick it. Rows marked <span class="tag diff">Check</span> failed a sanity test and are not ticked.</p>
       <div class="scroll"><table class="review"><thead><tr><th></th><th>Date</th><th>Status</th><th>kWh</th><th>Cost</th><th>Detail</th></tr></thead><tbody>
       ${items.map((x, i) => {
         const p = x.p, c = x.c;
-        const detail = c.status === 'fill' ? 'Adds ' + c.filled.map((f) => FIELD_LABEL[f] || f).join(', ')
+        let detail = c.status === 'fill' ? 'Adds ' + c.filled.map((f) => FIELD_LABEL[f] || f).join(', ')
           : c.status === 'differs' ? c.diffs.map((d) => `${FIELD_LABEL[d.field] || d.field}: yours ${fmtVal(d.field, d.have)}, app ${fmtVal(d.field, d.read)}`).join('; ')
-          : c.status === 'new' ? esc([p.location, p.confidence !== 'high' ? p.confidence + ' confidence' : '', p.note].filter(Boolean).join(' · '))
-          : '';
-        return `<tr><td><input type="checkbox" data-i="${i}" ${c.status === 'fill' || c.status === 'new' ? 'checked' : ''} ${c.status === 'same' ? 'disabled' : ''} style="width:auto;margin:0"></td>
-          <td>${fmtDate(p.start)} <span class="muted">${fmtTime(p.start)}</span><div class="muted small">${esc(p.supplier || '')}</div></td><td>${badge[c.status]}</td>
-          <td>${n1(p.kWh, 2)}</td><td>${p.cost == null ? '–' : eur(p.cost)}</td><td class="detail">${detail}</td></tr>`;
+          : c.status === 'new' ? esc(p.location || '')
+          : c.match && c.match.location ? esc(c.match.location) : '';
+        if (x.flag) detail = `<b>${esc([...c.issues, p.confidence === 'low' ? 'hard to read' : '', p.note || ''].filter(Boolean).join('; '))}</b>${detail ? ' · ' + detail : ''}`;
+        const tick = !allUnticked && !x.flag && (c.status === 'fill' || c.status === 'new');
+        return `<tr><td><input type="checkbox" data-i="${i}" ${tick ? 'checked' : ''} ${c.status === 'same' ? 'disabled' : ''} style="width:auto;margin:0"></td>
+          <td>${fmtDate(p.start)} <span class="muted">${fmtTime(p.start)}</span><div class="muted small">${esc(p.supplier || '')}${p.extId ? ' · ID ' + esc(p.extId) : ''}</div></td><td>${badge[c.status]}${x.flag ? ' <span class="tag diff">Check</span>' : ''}</td>
+          <td>${n1(p.kWh, 3)}</td><td>${p.cost == null ? '–' : eur(p.cost)}</td><td class="detail">${detail}</td></tr>`;
       }).join('')}
       </tbody></table></div>
       <div class="row"><button class="btn primary" id="saveRead">Save ticked</button><button class="btn" id="dropRead">Discard all</button></div>
-      <p class="small muted">New charges have no odometer or battery %. The Gaps page will estimate the odometer from readings either side; add the battery % if you have it.</p>
+      <p class="small muted">New charges have no odometer or battery %. The Gaps page estimates the odometer from readings either side. You can undo the whole import afterwards.</p>
     </div>`;
-    $('#dropRead').addEventListener('click', () => { pending = []; $('#readStatus').textContent = ''; renderReview(); });
+    $('#dropRead').addEventListener('click', () => { pending = []; readInfo = null; $('#readStatus').textContent = ''; renderReview(); });
     $('#saveRead').addEventListener('click', () => {
       const before = gapSnapshot();
+      const batch = { at: new Date().toISOString(), entries: [] }; // for undo
       let saved = 0;
+      const record = (prev, rec) => { batch.entries.push({ id: rec.id, before: prev ? { ...prev } : null }); };
       items.forEach((x, i) => {
         const cb = $(`input[data-i="${i}"]`, box);
         const c = x.c;
         if (cb && cb.checked) {
           let rec = c.merged;
           if (c.status === 'differs') { rec = { ...c.merged }; c.diffs.forEach((d) => (rec[d.field] = d.read)); }
-          S.upsertSession(rec); saved++;
+          const savedRec = S.upsertSession(rec); record(c.match, savedRec); saved++;
         } else if (c.match && c.merged.extId && !c.match.extId) {
-          S.upsertSession({ ...c.match, extId: c.merged.extId }); // remember the app's ID so a re-import matches exactly
+          const savedRec = S.upsertSession({ ...c.match, extId: c.merged.extId }); // remember the app's ID so a re-import matches exactly
+          record(c.match, savedRec);
         }
       });
-      pending = [];
+      if (batch.entries.length) { batch.saved = saved; S.addImport(batch); }
+      pending = []; readInfo = null;
       recheckGaps(before);
       toast(`Saved ${saved} charge${saved === 1 ? '' : 's'}`);
       renderAdd();
     });
+  }
+
+  // Undo the last screenshot import on this device
+  function undoImport() {
+    const last = S.lastImport(); if (!last) return;
+    if (!confirm(`Undo the import of ${fmtDate(last.at)} ${fmtTime(last.at.slice(0, 16))}? New charges it added are removed and changed ones go back to how they were.`)) return;
+    const before = gapSnapshot();
+    S.undoImport(last);
+    recheckGaps(before);
+    toast('Import undone');
+    render();
   }
 
   // ================= Sessions =================
@@ -444,8 +474,14 @@
     const g = M.findGaps(S.view(), S.settings());
     const imp = g.gaps.filter((x) => x.important);
     const timesOnly = g.gaps.filter((x) => !x.important);
+    const dups = M.findDuplicates(S.sessions());
     const label = { date: 'No date', odometer: 'No odometer', supplier: 'No supplier', kWh: 'No kWh', cost: 'No cost', times: 'No times' };
+    const dupHtml = dups.length ? `<div class="card"><b>${dups.length} possible duplicate${dups.length === 1 ? '' : 's'}</b>
+        <p class="small muted" style="margin:6px 0">Same app session ID, or same day and same kWh. Merging keeps the fuller record, copies across anything only the other one has, and removes the other.</p>
+        ${dups.map((d, i) => `<div class="row" style="margin:6px 0;border-top:1px solid var(--line);padding-top:8px"><div class="small" style="flex:1">${fmtDate(d.keep.start)} ${fmtTime(d.keep.start)} · ${esc(d.keep.supplier || '–')} · ${esc(d.keep.location || '–')} · ${n1(d.keep.kWh, 3)} kWh · ${d.keep.cost == null ? '–' : eur(d.keep.cost)}<div class="muted">Duplicate: ${fmtDate(d.drop.start)} ${fmtTime(d.drop.start)} · ${esc(d.drop.supplier || '–')} · ${esc(d.drop.location || '–')}</div></div><button class="btn" data-merge="${i}">Merge</button></div>`).join('')}
+        ${dups.length > 1 ? '<div class="row"><button class="btn primary" id="mergeAll">Merge all</button></div>' : ''}</div>` : '';
     el.innerHTML = `
+      ${dupHtml}
       ${g.unlogged ? `<div class="banner">Your odometer reached ${n0(g.unlogged.toKm)} km, but the last logged charge was at ${n0(g.unlogged.fromKm)} km (${fmtDate(g.unlogged.since.toISOString())}). That's about ${g.unlogged.estCharges} charge${g.unlogged.estCharges === 1 ? '' : 's'} missing. Screenshot your recent history in each app and <a href="#" data-go="add">add them</a>.</div>` : ''}
       <div class="card"><b>${imp.length} charge${imp.length === 1 ? '' : 's'} with missing figures.</b>
         <p class="muted small" style="margin:6px 0 0">Best fix: find the session in the supplier's app and upload a screenshot, which fills in the real figures. If it's no longer there, apply the estimate. Estimates are shaded wherever they appear, so you can always tell them apart. ${g.perPct.value ? `Your charges typically put in ${(g.perPct.value * 100).toFixed(1)} kWh per full battery (from ${g.perPct.n} complete sessions).` : ''}</p>
@@ -459,6 +495,9 @@
       </div>`).join('')}
       ${timesOnly.length ? `<details class="card"><summary>${timesOnly.length} charges have a date but no start and end times</summary><p class="muted small">Times only matter for charging speed. Add them if the app still shows them; otherwise leave them.</p>
         ${timesOnly.map((x) => `<div class="row" style="margin:4px 0">${fmtDate(x.session.start)} · ${esc(x.session.supplier || '')} <button class="btn" data-editid="${esc(x.id)}" style="margin-left:auto;padding:4px 10px">Edit</button></div>`).join('')}</details>` : ''}`;
+    const merge = (d) => { S.upsertSession(M.mergeDuplicate(d.keep, d.drop)); S.deleteSession(d.drop.id); };
+    el.querySelectorAll('[data-merge]').forEach((b) => b.addEventListener('click', () => { merge(dups[+b.dataset.merge]); toast('Merged'); }));
+    if ($('#mergeAll')) $('#mergeAll').addEventListener('click', () => { if (confirm(`Merge all ${dups.length} duplicates?`)) { dups.forEach(merge); toast('Merged'); } });
     const apply = (x) => {
       const s = { ...x.session, ...x.fix, estimated: [...new Set([...(x.session.estimated || []), ...Object.keys(x.fix)])] };
       S.upsertSession(s);
@@ -555,7 +594,7 @@
   }
   function renderBadge() {
     const g = M.findGaps(S.view(), S.settings());
-    const n = g.gaps.filter((x) => x.important).length + (g.unlogged ? 1 : 0);
+    const n = g.gaps.filter((x) => x.important).length + (g.unlogged ? 1 : 0) + M.findDuplicates(S.sessions()).length;
     const b = document.querySelector('#nav [data-v="gaps"]');
     b.innerHTML = 'Gaps' + (n ? `<span class="badge">${n}</span>` : '');
   }
@@ -576,7 +615,21 @@
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => view === 'dash' && renderDash());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') S.pull(); });
 
+  // One-off tidy of names written by earlier versions (e.g. "ESB ecars", "Tesco, Tesco, Airside (R125), Swords, Dublin (1791)")
+  function tidyNames() {
+    const messy = (l) => /\(|,\s*(dublin|ireland)\b/i.test(l || '');
+    const clean = S.sessions().filter((x) => x.location && !messy(x.location)).map((x) => ({ name: x.location, supplier: x.supplier }));
+    let n = 0;
+    for (const x of S.sessions()) {
+      const sup = M.canonicalSupplier(x.supplier);
+      const loc = messy(x.location) ? M.normaliseRead({ supplier: sup, location: x.location }, clean).location : x.location;
+      if ((sup || null) !== (x.supplier || null) || (loc || null) !== (x.location || null)) { S.upsertSession({ ...x, supplier: sup || undefined, location: loc || undefined }); n++; }
+    }
+    return n;
+  }
+  const tidied = tidyNames();
   render();
+  if (tidied) setTimeout(() => toast(`Tidied ${tidied} supplier or location name${tidied === 1 ? '' : 's'}`), 1200);
   $('#ver').textContent = 'v' + APP_VERSION;
   if (S.dev.seenVersion && S.dev.seenVersion !== APP_VERSION) setTimeout(() => toast(`Updated to v${APP_VERSION}. See What's new in Settings`), 600);
   S.setDevice({ seenVersion: APP_VERSION });

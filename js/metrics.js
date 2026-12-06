@@ -250,8 +250,66 @@
 
 
   // ---------- Matching imported sessions ----------
-  // Compare a session read from an app against what is stored.
-  // Returns { status: 'same' | 'fill' | 'differs' | 'new', match, merged, filled: [], diffs: [{field, have, read}] }
+  // Supplier names vary ("ESB ecars", "ESB ecar connect", "Applegreen Electric"...). Map to one name.
+  function canonicalSupplier(x) {
+    if (!x) return null;
+    const t = String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (/esb|ecar/.test(t)) return 'ESB';
+    if (/applegreen|apple/.test(t)) return 'Applegreen';
+    if (/gocharge/.test(t)) return 'GoCharge';
+    if (/ezo|easygo/.test(t)) return 'EasyGo/EZO';
+    if (/ubitricity/.test(t)) return 'Ubitricity';
+    if (/ionity/.test(t)) return 'Ionity';
+    if (/tesla/.test(t)) return 'Tesla';
+    return String(x).trim();
+  }
+  // Map an app's charge point text ("Tesco, Tesco, Airside (R125), Swords, Dublin (1791)") to a location
+  // name already in use, so the same site is never spelled two ways. Falls back to a tidied short form.
+  const STOP = new Set(['dublin', 'ireland', 'co', 'county', 'the', 'and', 'road', 'street', 'swords']);
+  const words = (t) => String(t || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean);
+  function canonicalLocation(read, known, preferred) {
+    if (!read) return null;
+    const rw = new Set(words(read));
+    const pos = (w) => { const i = words(read).indexOf(w); return i < 0 ? 99 : i; };
+    let best = null, bestScore = 0;
+    for (const k of known || []) {
+      const kw = words(k).filter((w) => w.length >= 3);
+      if (!kw.length) continue;
+      const key = kw.filter((w) => !STOP.has(w));
+      const must = key.length ? key : kw;
+      if (!must.every((w) => rw.has(w))) continue;
+      // More words matched wins; then a location already used with this supplier; then the name that comes first
+      const score = kw.filter((w) => rw.has(w)).length * 1000 + (preferred && preferred.has(k) ? 500 : 0) + (100 - Math.min(...must.map(pos)));
+      if (score > bestScore) { best = k; bestScore = score; }
+    }
+    if (best) return best;
+    // Tidy: drop "(1791)" codes, country/county, repeated words
+    const parts = String(read).replace(/\([^)]*\)/g, '').split(',').map((x) => x.trim()).filter((x) => x && !/^(ireland|dublin|co\.? dublin)$/i.test(x));
+    const seen = new Set(), out = [];
+    for (const x of parts) { const k = x.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(x); } }
+    return out.slice(0, 2).join(', ') || null;
+  }
+
+  // Checks on one read session. Returns a list of problems in plain words.
+  function sanity(p, now) {
+    now = now || new Date();
+    const issues = [];
+    const d = toDate(p.start);
+    if (!d) issues.push('no date');
+    else {
+      if (d > new Date(+now + DAY)) issues.push('date is in the future');
+      if (d < new Date('2022-07-01')) issues.push('date is before you had the car');
+    }
+    if (p.kWh != null && (p.kWh <= 0 || p.kWh > 65)) issues.push(`${p.kWh} kWh is more than the battery holds`);
+    if (p.cost != null && p.cost < 0) issues.push('negative cost');
+    if (p.kWh > 0 && p.cost > 0) {
+      const r = p.cost / p.kWh;
+      if (r < 0.1 || r > 1.2) issues.push(`€${r.toFixed(2)} per kWh looks wrong`);
+    }
+    if (p.startPct != null && p.endPct != null && p.endPct < p.startPct) issues.push('battery % goes down');
+    return issues;
+  }
+
   const CMP = ['supplier', 'location', 'start', 'end', 'kWh', 'cost', 'startPct', 'endPct'];
   function sameValue(k, a, b) {
     if (k === 'kWh') return Math.abs(a - b) < 0.05;
@@ -262,39 +320,55 @@
       if (a.length === 10 || b.length === 10) return a.slice(0, 10) === b.slice(0, 10);
       return Math.abs(da - db) <= 90 * 60000; // app clocks and hand-typed times differ a little
     }
-    if (k === 'location') return true; // free text, never worth flagging
-    if (k === 'supplier') return String(a).toLowerCase().replace(/[^a-z]/g, '').slice(0, 5) === String(b).toLowerCase().replace(/[^a-z]/g, '').slice(0, 5);
+    if (k === 'location') return true; // free text: never flagged, never overwritten
+    if (k === 'supplier') return canonicalSupplier(a) === canonicalSupplier(b);
     return a === b;
   }
-  function findMatch(sessions, p) {
-    const live = sessions.filter((s) => !s.deleted);
+  // Find the stored charge a read session refers to. Order: the app's session ID; same day and
+  // near-identical kWh (whatever the supplier is called); same day and compatible supplier.
+  function findMatch(sessions, p, exclude) {
+    const live = sessions.filter((s) => !s.deleted && !(exclude && exclude.has(s.id)));
     if (p.extId) {
-      const byId = live.find((s) => s.extId === String(p.extId) && (!p.supplier || !s.supplier || sameValue('supplier', s.supplier, p.supplier)));
+      const byId = live.find((s) => s.extId && String(s.extId) === String(p.extId));
       if (byId) return byId;
     }
     const pd = toDate(p.start);
     if (!pd) return null;
     const day = p.start.slice(0, 10);
-    const supOk = (s) => !s.supplier || !p.supplier || sameValue('supplier', s.supplier, p.supplier);
-    const sameDay = live.filter((s) => s.start && s.start.slice(0, 10) === day && supOk(s));
-    if (sameDay.length === 1) return sameDay[0];
-    if (sameDay.length > 1) {
-      // Pick the closest by kWh, then by time
-      return sameDay.sort((a, b) => (Math.abs((a.kWh ?? 1e9) - (p.kWh ?? 0)) - Math.abs((b.kWh ?? 1e9) - (p.kWh ?? 0))) || Math.abs(toDate(a.start) - pd) - Math.abs(toDate(b.start) - pd))[0];
-    }
-    // A charge logged a day or two out, with the same energy
+    const sameDay = live.filter((s) => s.start && s.start.slice(0, 10) === day);
     if (p.kWh != null) {
-      const near = live.find((s) => s.start && Math.abs(toDate(s.start) - pd) <= 2 * DAY && s.kWh != null && Math.abs(s.kWh - p.kWh) < 0.1 && supOk(s));
+      const e = sameDay.find((s) => s.kWh != null && Math.abs(s.kWh - p.kWh) < 0.1);
+      if (e) return e;
+    }
+    // A different session ID from the same app means a different charge
+    const supOk = (s) => !s.supplier || !p.supplier || sameValue('supplier', s.supplier, p.supplier);
+    const cands = sameDay.filter((s) => supOk(s) && !(s.extId && p.extId && String(s.extId) !== String(p.extId)) && !(s.kWh != null && p.kWh != null && Math.abs(s.kWh - p.kWh) >= 0.1 && !(s.estimated || []).includes('kWh')));
+    if (cands.length) return cands.sort((x, y) => Math.abs(toDate(x.start) - pd) - Math.abs(toDate(y.start) - pd))[0];
+    // Logged a day or two out, with the same energy
+    if (p.kWh != null) {
+      const near = live.find((s) => s.start && Math.abs(toDate(s.start) - pd) <= 2 * DAY && s.kWh != null && Math.abs(s.kWh - p.kWh) < 0.1);
       if (near) return near;
     }
     return null;
   }
-  function classify(sessions, p) {
-    const match = findMatch(sessions, p);
+  // Normalise one read session before matching
+  // known: [{ name, supplier }] locations already in use
+  function normaliseRead(p, known) {
+    const q = { ...p };
+    q.supplier = canonicalSupplier(p.supplier);
+    const names = [...new Set((known || []).map((k) => k.name))];
+    const pref = new Set((known || []).filter((k) => k.supplier && canonicalSupplier(k.supplier) === q.supplier).map((k) => k.name));
+    q.location = canonicalLocation(p.location, names, pref);
+    if (q.extId != null) q.extId = String(q.extId).replace(/\s/g, '');
+    return q;
+  }
+  function classify(sessions, p, exclude) {
+    const match = findMatch(sessions, p, exclude);
     const read = {};
     for (const k of CMP) if (p[k] != null && p[k] !== '') read[k] = p[k];
     if (p.extId) read.extId = String(p.extId);
-    if (!match) return { status: 'new', match: null, merged: { ...read, source: 'screenshot' }, filled: [], diffs: [] };
+    const issues = sanity(p);
+    if (!match) return { status: 'new', match: null, merged: { ...read, source: 'screenshot' }, filled: [], diffs: [], issues };
     const est = new Set(match.estimated || []);
     const merged = { ...match }, filled = [], diffs = [];
     for (const k of Object.keys(read)) {
@@ -306,7 +380,42 @@
     }
     if (est.size) merged.estimated = [...est]; else delete merged.estimated;
     const status = diffs.length ? 'differs' : filled.filter((f) => f !== 'location').length ? 'fill' : 'same';
-    return { status, match, merged, filled, diffs };
+    return { status, match, merged, filled, diffs, issues };
+  }
+  // Classify a whole batch: two read sessions can never claim the same stored charge.
+  function classifyAll(sessions, list, known) {
+    const used = new Set();
+    return list.map((raw) => {
+      const p = normaliseRead(raw, known);
+      const c = classify(sessions, p, used);
+      if (c.match) used.add(c.match.id);
+      return { p, c };
+    });
+  }
+
+  // Pairs of stored charges that look like the same charge entered twice.
+  function findDuplicates(sessions) {
+    const live = sessions.filter((s) => !s.deleted && s.start);
+    const out = [], seen = new Set();
+    for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
+      const a = live[i], b = live[j];
+      const sameId = a.extId && b.extId && String(a.extId) === String(b.extId);
+      const sameDayKWh = a.start.slice(0, 10) === b.start.slice(0, 10) && a.kWh != null && b.kWh != null && Math.abs(a.kWh - b.kWh) < 0.1;
+      if ((sameId || sameDayKWh) && !seen.has(a.id) && !seen.has(b.id)) {
+        // Keep the one with more filled-in fields (ties: the older record)
+        const filled = (s) => CMP.concat(['odoKm']).filter((k) => s[k] != null && s[k] !== '').length;
+        const keep = filled(b) > filled(a) ? b : a, drop = keep === a ? b : a;
+        out.push({ keep, drop });
+        seen.add(a.id); seen.add(b.id);
+      }
+    }
+    return out;
+  }
+  // Merge a duplicate into the record kept: fill blanks only.
+  function mergeDuplicate(keep, drop) {
+    const m = { ...keep };
+    for (const k of Object.keys(drop)) if (!['id', 'updatedAt', 'deleted'].includes(k) && (m[k] == null || m[k] === '')) m[k] = drop[k];
+    return m;
   }
 
   // ---------- Merge (sync) ----------
@@ -328,6 +437,6 @@
     };
   }
 
-  const api = { classify, findMatch, toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
+  const api = { classify, classifyAll, findMatch, findDuplicates, mergeDuplicate, canonicalSupplier, canonicalLocation, sanity, normaliseRead, toDate, monthKey, median, ordered, derive, compute, findGaps, merge, mergeLists, interp, odoPoints };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.EVMetrics = api;
 })(typeof window !== 'undefined' ? window : globalThis);

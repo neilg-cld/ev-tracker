@@ -91,6 +91,19 @@
       this.persist();
       return this.sessions().length - before;
     },
+    // Screenshot import history (this device): last 10 batches, for undo.
+    imports() { try { return JSON.parse(localStorage.getItem('ev.imports.v1')) || []; } catch (e) { return []; } },
+    addImport(b) { const l = [b, ...this.imports()].slice(0, 10); localStorage.setItem('ev.imports.v1', JSON.stringify(l)); },
+    lastImport() { return this.imports()[0] || null; },
+    undoImport(b) {
+      for (const e of b.entries) {
+        const i = this.data.sessions.findIndex((x) => x.id === e.id);
+        const rec = e.before ? { ...e.before, updatedAt: now() } : { id: e.id, deleted: true, updatedAt: now() };
+        if (i >= 0) this.data.sessions[i] = rec; else this.data.sessions.push(rec);
+      }
+      localStorage.setItem('ev.imports.v1', JSON.stringify(this.imports().filter((x) => x.at !== b.at)));
+      this.persist();
+    },
     exportJSON() { return JSON.stringify(this.data, null, 1); },
 
     // ---------- Gist sync ----------
