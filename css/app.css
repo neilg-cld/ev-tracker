@@ -235,3 +235,16 @@ details summary { cursor: pointer; font-weight: 600; }
 .health p { margin: 0 0 8px; } .health p b { color: var(--text-primary); }
 .health .hc .canvas { position: relative; height: 240px; }
 @media (max-width: 760px) { .health { grid-template-columns: 1fr; } }
+
+.ladder .pv small { display: block; font: 500 11px var(--num); color: var(--text-dim); letter-spacing: .04em; }
+.ladder .ln { grid-template-columns: minmax(84px, 130px) 1fr 96px; }
+.ladder .ticks .tk { position: relative; height: 14px; font: 500 10.5px var(--num); color: var(--text-dim); }
+.ladder .ticks .tk span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.ladder .ticks .tk span:first-child { transform: none; }
+.how { margin: 4px 0 10px; } .how summary { font-size: 13px; color: var(--accent); font-weight: 600; } .how p { margin: 8px 0 0; color: var(--text-secondary); }
+@media (max-width: 560px) {
+  .ladder .ln { grid-template-columns: 1fr auto; grid-template-areas: "nm pv" "bar bar"; row-gap: 6px; }
+  .ladder .nm { grid-area: nm; } .ladder .pv { grid-area: pv; } .ladder .lbar { grid-area: bar; }
+  .ladder .ticks { grid-template-areas: "bar bar"; } .ladder .ticks > div:not(.tk) { display: none; } .ladder .ticks .tk { grid-area: bar; }
+  .ladder .ticks .tk span:nth-child(even) { display: none; }
+}

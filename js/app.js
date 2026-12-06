@@ -17,8 +17,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.10.0';
+  const APP_VERSION = '1.10.1';
   const CHANGELOG = [
+    ['1.10.1', '2026-12-06', ['Network prices reworked: choose 12 months, 3 years or all time; plain-English explanation; each network shown against your average; cheapest and dearest called out', 'Battery health: "How this is calculated" explanation']],
     ['1.10.0', '2026-12-06', ['Battery health: state-of-health estimate from the energy a full charge takes now against your first year, with a trend chart', 'Efficiency year on year: one line per year, month by month, to spot a battery losing capacity', 'Range by season, year on year: km per full charge in winter, spring, summer and autumn']],
     ['1.9.0', '2026-12-06', ['Petrol comparison now uses real-world data: 6.4 L/100 km, the owner-reported average for the 2019-on Clio 1.0 TCe petrol (was the 5.4 official figure)', 'Petrol cost uses the actual Irish pump price for each month since 2022 (AA Ireland survey, then the EU Weekly Oil Bulletin), not one fixed €1.80', 'The petrol line on the cost chart and the red line on the cost dial follow those prices', 'Switch back to a fixed price in Settings if you prefer']],
     ['1.8.1', '2026-12-06', ['Efficiency is now shown as km per 1% of battery everywhere (dial, trip computer, charts and tables), with the range per full charge under the dial', 'Cost dial rescaled: 0 to 15 in steps of 3, cleaner labels, petrol red line about two-thirds round']],
@@ -72,6 +73,7 @@
   let view = 'dash';
   let charts = [];
   let dashRange = '3y';
+  let priceRange = '1y';
 
   function toast(msg, action) {
     const t = $('#toast');
@@ -244,17 +246,34 @@
       aria: `Efficiency over the last 12 months: ${n1(pp(L.kmPerKWh))} km per 1% of battery.`,
     });
 
-    // Price ladder
-    const sups = c.suppliers.filter((s) => s.n > 0).sort((a, b) => (a.perKWh ?? -1) - (b.perKWh ?? -1));
+    // Network prices: what you paid per kWh at each network over the chosen period
+    const pFrom = priceRange === '1y' ? new Date(Date.now() - 365 * 86400000) : priceRange === '3y' ? new Date(Date.now() - 3 * 365 * 86400000) : new Date(0);
+    const ps = {};
+    let pSpend = 0, pPaidKWh = 0;
+    for (const r of c.rows) {
+      if (!r.date || r.date < pFrom || r.kWh == null) continue;
+      const k = r.s.supplier || 'Unknown';
+      const o = (ps[k] = ps[k] || { name: k, n: 0, kWh: 0, spend: 0, paidKWh: 0 });
+      o.n++; o.kWh += r.kWh;
+      if (r.cost > 0) { o.spend += r.cost; o.paidKWh += r.kWh; pSpend += r.cost; pPaidKWh += r.kWh; }
+    }
+    const sups = Object.values(ps).map((o) => ({ ...o, perKWh: o.paidKWh ? o.spend / o.paidKWh : null })).sort((a, b) => (a.perKWh ?? -1) - (b.perKWh ?? -1));
+    const pAvg = pPaidKWh ? pSpend / pPaidKWh : null;
     const pMax = Math.max(0.8, Math.ceil(Math.max(...sups.map((s) => s.perKWh || 0)) * 10) / 10);
     const seg = 30;
-    const priceCol = (v) => (v < 0.45 ? 'var(--series-3)' : v < 0.62 ? 'var(--series-1)' : 'var(--series-2)');
+    const cheapest = sups.find((s) => s.perKWh != null);
+    const dearest = [...sups].reverse().find((s) => s.perKWh != null);
     const ladder = sups.map((s) => {
       const on = s.perKWh == null ? 0 : Math.max(1, Math.round(s.perKWh / pMax * seg));
-      return `<div class="ln"><div class="nm">${esc(s.name)}<small>${s.n} charge${s.n === 1 ? '' : 's'}${s.lastPrice ? ' · last ' + eur(s.lastPrice, 2) : ''}</small></div>
-        <div class="lbar" style="--c:${s.perKWh == null ? 'var(--good)' : priceCol(s.perKWh)}">${Array.from({ length: seg }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}${L.perKWh ? `<span class="avg" style="left:calc(${(L.perKWh / pMax * 100).toFixed(1)}% - 1px)" title="Your 12-month average ${eur(L.perKWh, 3)}"></span>` : ''}</div>
-        <div class="pv">${s.perKWh == null ? 'Free' : eur(s.perKWh, 3)}</div></div>`;
+      const vsAvg = s.perKWh != null && pAvg ? (s.perKWh - pAvg) / pAvg * 100 : null;
+      const col = s.perKWh == null ? 'var(--good)' : vsAvg <= -3 ? 'var(--series-3)' : vsAvg >= 3 ? 'var(--series-2)' : 'var(--series-1)';
+      return `<div class="ln"><div class="nm">${esc(s.name)}<small>${s.n} charge${s.n === 1 ? '' : 's'} · ${n0(s.kWh)} kWh</small></div>
+        <div class="lbar" style="--c:${col}">${Array.from({ length: seg }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}${pAvg ? `<span class="avg" style="left:calc(${(pAvg / pMax * 100).toFixed(1)}% - 1px)"></span>` : ''}</div>
+        <div class="pv">${s.perKWh == null ? 'Free' : eur(s.perKWh, 3)}<small>${vsAvg == null ? 'no cost' : Math.abs(vsAvg) < 3 ? 'about average' : (vsAvg < 0 ? Math.round(-vsAvg) + '% below avg' : Math.round(vsAvg) + '% above avg')}</small></div></div>`;
     }).join('');
+    const ticks = Array.from({ length: Math.round(pMax / 0.2) + 1 }, (_, i) => `<span style="left:${(i * 0.2 / pMax * 100).toFixed(1)}%">€${(i * 0.2).toFixed(1)}</span>`).join('');
+    const pLabel = { '1y': 'over the last 12 months', '3y': 'over the last 3 years', all: 'since you started' }[priceRange];
+    const saveTip = cheapest && dearest && cheapest !== dearest && pAvg ? `${esc(cheapest.name)} was the cheapest paid network (${eur(cheapest.perKWh, 2)}/kWh) and ${esc(dearest.name)} the dearest (${eur(dearest.perKWh, 2)}/kWh). A typical ${n0(L.kWh / (L.n || 1))} kWh charge costs ${eur((dearest.perKWh - cheapest.perKWh) * (L.kWh / (L.n || 1)))} more at ${esc(dearest.name)}.` : '';
     const every = L.n ? Math.round(365 / L.n) : null;
 
     el.innerHTML = `
@@ -310,15 +329,25 @@
           <div class="soh ${bh.soh != null && bh.soh < 0.9 ? 'warn' : ''}">${bh.soh == null ? '–' : Math.round(bh.soh * 100) + '<small>%</small>'}</div>
           <div class="sohbar"><i style="width:${bh.soh == null ? 0 : Math.min(100, bh.soh * 100).toFixed(0)}%"></i><b style="left:70%" title="70%: typical warranty threshold"></b></div>
           <p class="small">A full charge (0 to 100%) now takes <b>${n1(bh.current)} kWh</b> from the charger, against <b>${n1(bh.baseline)} kWh</b> in your first year. As a battery ages, 100% holds less, so this number falls.</p>
+          <details class="how"><summary>How this is calculated</summary>
+            <p class="small">The app does not read your battery capacity from the car. It works it out from two things in your log for each charge: the kWh the charger delivered (from the charging app or receipt) and the battery % at start and end (from the car's display).</p>
+            <p class="small">Example: a charge from 20% to 100% that took 41.8 kWh means 1% took 0.52 kWh, so 0 to 100% would take 52.3 kWh. That figure includes charging losses (heat in the charger and battery), so it reads close to, or above, the Zoe's 52 kWh usable battery even though no charge actually went from empty to full.</p>
+            <p class="small">Your first 12 months of charges set the baseline: ${n1(bh.baseline)} kWh. The last 12 months give the current figure: ${n1(bh.current)} kWh. Health = current ÷ baseline = ${bh.soh == null ? '–' : Math.round(bh.soh * 100) + '%'}. If the battery loses capacity, each 1% holds fewer kWh, so the current figure and the percentage fall. Because the baseline is your own first year, it shows change since then, not health against a new car.</p>
+          </details>
           <p class="small muted">Median of ${bh.nRecent} charges in the last 12 months that added 30% or more, compared with ${bh.nBase} in your first year. Single charges vary by about ±${Math.round(bh.noisePct * 100)}% (charger losses, cold weather), so read the trend line, not single dots. Changes under about 2% are within that noise.</p>
         </div>
         <div class="hc"><div class="canvas"><canvas id="cHealth"></canvas></div>
           <div class="legend"><span><i style="background:var(--series-1)"></i>12-month median</span><span><i style="background:rgba(201,210,220,.5)"></i>Single charge</span><span><i style="background:var(--text-dim)"></i>First year</span></div></div>
       </div>` : '<div class="card small muted">Battery health needs at least 8 charges with battery % at start and end.</div>'}
 
-      <h2>Price per kWh by network</h2>
-      <div class="card"><div class="ladder">${ladder}</div>
-        <p class="small muted" style="margin:12px 0 0">Average price paid, all time. The white marker is your 12-month average (${eur(L.perKWh, 3)}).</p></div>
+      <div class="sechead"><h2>What you pay per kWh, by network</h2><div class="modes" id="prange" role="group" aria-label="Period for network prices">
+        ${[['1y', '12M'], ['3y', '3Y'], ['all', 'All']].map(([k, tx]) => `<button data-r="${k}" class="${priceRange === k ? 'on' : ''}">${tx}</button>`).join('')}
+      </div></div>
+      <div class="card">
+        <p class="small" style="margin:0 0 14px">Each bar is the average price you paid per kWh at that network ${pLabel}, cheapest at the top. A longer bar means dearer. The white line is your average across all networks: <b>${eur(pAvg, 3)}/kWh</b>.</p>
+        ${sups.length ? `<div class="ladder">${ladder}<div class="ln ticks"><div></div><div class="tk">${ticks}</div><div></div></div></div>` : '<p class="muted small">No charges in this period.</p>'}
+        ${saveTip ? `<p class="small muted" style="margin:14px 0 0">${saveTip}</p>` : ''}
+      </div>
 
       <div class="sechead"><h2>Trends</h2><div class="modes" id="range" role="group" aria-label="Period">
         ${[['1y', '12M'], ['3y', '3Y'], ['all', 'All']].map(([k, t]) => `<button data-r="${k}" class="${dashRange === k ? 'on' : ''}">${t}</button>`).join('')}
@@ -347,6 +376,7 @@
     $('#dashBackup').addEventListener('click', bk);
     $('#tellBackup').addEventListener('click', bk);
     if ($('#msgBackup')) $('#msgBackup').addEventListener('click', bk);
+    $('#prange').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { priceRange = b.dataset.r; const y = scrollY; renderDash(); scrollTo(0, y); } });
     $('#range').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { dashRange = b.dataset.r; renderDash(); } });
     const first = !swept;
     animateDials(el);
