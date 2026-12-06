@@ -248,3 +248,12 @@ details summary { cursor: pointer; font-weight: 600; }
   .ladder .ticks { grid-template-areas: "bar bar"; } .ladder .ticks > div:not(.tk) { display: none; } .ladder .ticks .tk { grid-area: bar; }
   .ladder .ticks .tk span:nth-child(even) { display: none; }
 }
+
+.sohchip { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; text-decoration: none; color: var(--text-primary);
+  background: linear-gradient(90deg, rgba(63,209,122,.12), rgba(63,209,122,.03)); border: 1px solid rgba(63,209,122,.3); }
+.sohchip .sv { font: 600 24px/1 var(--num); color: #7cf0b0; text-shadow: 0 0 14px rgba(63,209,122,.4); justify-self: end; grid-column: 3; grid-row: 1; }
+.sohchip .st { font: 500 12px var(--num); color: var(--text-secondary); letter-spacing: .04em; grid-column: 2; grid-row: 1; justify-self: start; }
+.sohchip.warn { background: linear-gradient(90deg, rgba(255,176,32,.12), rgba(255,176,32,.03)); border-color: rgba(255,176,32,.35); }
+.sohchip.warn .sv { color: var(--warn); }
+.sohchip:hover { filter: brightness(1.15); }
+#health { scroll-margin-top: 120px; }

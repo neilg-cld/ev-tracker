@@ -17,8 +17,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.10.1';
+  const APP_VERSION = '1.10.2';
   const CHANGELOG = [
+    ['1.10.2', '2026-12-06', ['Battery health now shows in the centre display at the top; tap it for the detail further down']],
     ['1.10.1', '2026-12-06', ['Network prices reworked: choose 12 months, 3 years or all time; plain-English explanation; each network shown against your average; cheapest and dearest called out', 'Battery health: "How this is calculated" explanation']],
     ['1.10.0', '2026-12-06', ['Battery health: state-of-health estimate from the energy a full charge takes now against your first year, with a trend chart', 'Efficiency year on year: one line per year, month by month, to spot a battery losing capacity', 'Range by season, year on year: km per full charge in winter, spring, summer and autumn']],
     ['1.9.0', '2026-12-06', ['Petrol comparison now uses real-world data: 6.4 L/100 km, the owner-reported average for the 2019-on Clio 1.0 TCe petrol (was the 5.4 official figure)', 'Petrol cost uses the actual Irish pump price for each month since 2022 (AA Ireland survey, then the EU Weekly Oil Bulletin), not one fixed €1.80', 'The petrol line on the cost chart and the red line on the cost dial follow those prices', 'Switch back to a fixed price in Settings if you prefer']],
@@ -296,6 +297,7 @@
               <div class="r"><span>PETROL</span><span class="t"><i style="background:linear-gradient(90deg,#b8481a,#e76624)" data-w="${(life.petrol / maxSpend * 100).toFixed(1)}"></i></span><em>${eur(life.petrol, 0)}</em></div>
             </div>
             ${odoDigits(Math.max(c.lastOdo || 0, (g.unlogged && g.unlogged.toKm) || 0) || null)}
+            ${bh.enough && bh.soh != null ? `<a class="sohchip ${bh.soh < 0.9 ? 'warn' : ''}" href="#health" id="sohLink" title="Battery state of health, estimate. Tap for detail"><span class="lab">Battery health</span><span class="sv">${Math.round(bh.soh * 100)}%</span><span class="st">${bh.soh >= 0.98 ? 'no measurable loss' : bh.soh >= 0.9 ? 'some capacity loss' : 'check with a garage'}</span></a>` : ''}
             ${battPct != null ? `<div class="batt" title="Battery at the end of your last logged charge"><span class="lab">Batt</span><div class="cells${battPct < 30 ? ' low' : ''}">${Array.from({ length: 10 }, (_, i) => `<i class="${i < Math.round(battPct / 10) ? 'on' : ''}"></i>`).join('')}</div><b>${battPct}%</b></div>` : ''}
             ${ls ? `<div class="last"><span class="lab">Last charge</span><br><b>${fmtDate(ls.start)}</b> · ${esc([ls.supplier, ls.location].filter(Boolean).join(', ') || 'Unknown')}${lastRow.kWh != null ? ' · ' + n1(lastRow.kWh) + ' kWh' : ''}${lastRow.cost != null ? ' · ' + eur(lastRow.cost) : ''}${lastRow.costPerKWh ? ' <span class="muted">(' + eur(lastRow.costPerKWh, 2) + '/kWh)</span>' : ''}</div>` : ''}
           </div>
@@ -323,7 +325,7 @@
       </div>
 
       <h2>Battery health</h2>
-      ${bh.enough ? `<div class="card health">
+      ${bh.enough ? `<div class="card health" id="health">
         <div class="hl">
           <div class="lab">State of health · estimate</div>
           <div class="soh ${bh.soh != null && bh.soh < 0.9 ? 'warn' : ''}">${bh.soh == null ? '–' : Math.round(bh.soh * 100) + '<small>%</small>'}</div>
@@ -376,6 +378,7 @@
     $('#dashBackup').addEventListener('click', bk);
     $('#tellBackup').addEventListener('click', bk);
     if ($('#msgBackup')) $('#msgBackup').addEventListener('click', bk);
+    if ($('#sohLink')) $('#sohLink').addEventListener('click', (e) => { e.preventDefault(); $('#health').scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' }); });
     $('#prange').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { priceRange = b.dataset.r; const y = scrollY; renderDash(); scrollTo(0, y); } });
     $('#range').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { dashRange = b.dataset.r; renderDash(); } });
     const first = !swept;
