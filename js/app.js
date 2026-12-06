@@ -14,8 +14,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.6.0';
+  const APP_VERSION = '1.7.0';
   const CHANGELOG = [
+    ['1.7.0', '2026-12-06', ['Estimated charge times: where a start or end time is missing, the start is assumed to be 10:00 and the end is worked out from the kWh and your usual charging speed at that site (or that supplier, or all charges)', 'Use estimate for one charge, or Use all estimated times', 'Estimated times are shaded and left out of your charging speed figures']],
     ['1.6.0', '2026-12-06', ['Close a gap when the real data can\'t be found: use the estimate and close, or close and leave blank', 'Closed gaps are listed on the Gaps page and can be reopened', 'Dashboard warnings ignore closed gaps']],
     ['1.5.0', '2026-12-06', ['Undo straight after deleting a charge', 'Recently deleted list at the foot of Sessions, with Restore', 'Charges deleted by earlier versions can be found in your Gist version history and restored']],
     ['1.4.0', '2026-12-06', ['Screenshot reading tightened: the app\'s session ID is matched first, supplier names are standardised (ESB, ESB ecars and ecar connect are one supplier), and locations are mapped to the names you already use', 'Sessions are cross-checked against the totals printed on the screen, with an automatic second read if they do not add up', 'Sanity checks (date, kWh, price per kWh); doubtful rows are left unticked', 'Undo the last screenshot import', 'Duplicate finder on the Gaps page, with merge', 'Supplier and location names written by earlier versions are tidied automatically']],
@@ -508,6 +509,7 @@
   }
 
   // ================= Gaps =================
+  let timesOpen = false;
   function renderGaps() {
     const el = $('#v-gaps');
     const g = M.findGaps(S.view(), S.settings());
@@ -530,13 +532,14 @@
       ${imp.map((x) => `<div class="card gap" data-id="${esc(x.id)}">
         <h4>${fmtDate(x.session.start)}${x.session.supplier ? ' · ' + esc(x.session.supplier) : ''}${x.session.odoKm != null ? ' · ' + n0(x.session.odoKm) + ' km' : ''}</h4>
         <div class="chips">${x.missing.map((m) => `<span class="${m === 'times' ? '' : 'imp'}">${label[m]}</span>`).join('')}</div>
-        ${Object.keys(x.fix).length ? `<div class="small">Suggested: ${Object.entries(x.fix).map(([k, v]) => `<b>${k === 'cost' ? eur(v) : k === 'kWh' ? n1(v, 1) + ' kWh' : k === 'odoKm' ? n0(v) + ' km' : fmtDate(v)}</b>`).join(', ')}<div class="muted">${x.why.map(esc).join('; ')}</div></div>` : `<div class="small muted">${x.why.length ? x.why.map(esc).join('; ') : 'No estimate possible. Fill this in from the app or your bank statement.'}</div>`}
+        ${Object.keys(x.fix).length ? `<div class="small">Suggested: ${Object.entries(x.fix).sort((a, b) => ['start', 'end'].includes(a[0]) - ['start', 'end'].includes(b[0])).map(([k, v]) => `<b>${k === 'cost' ? eur(v) : k === 'kWh' ? n1(v, 1) + ' kWh' : k === 'odoKm' ? n0(v) + ' km' : k === 'start' ? (x.session.start && x.session.start.slice(0, 10) === v.slice(0, 10) ? 'starts ' + fmtTime(v) : fmtDate(v) + ', starts ' + fmtTime(v)) : k === 'end' ? 'ends ' + fmtTime(v) : fmtDate(v)}</b>`).join(', ')}<div class="muted">${x.why.map(esc).join('; ')}</div></div>` : `<div class="small muted">${x.why.length ? x.why.map(esc).join('; ') : 'No estimate possible. Fill this in from the app or your bank statement.'}</div>`}
         <div class="row">${Object.keys(x.fix).length ? '<button class="btn primary" data-applyclose>Use estimate and close</button>' : ''}<button class="btn" data-close>Close, leave blank</button><button class="btn" data-edit>Edit</button></div>
       </div>`).join('')}
       ${g.closed.length ? `<details class="card"><summary>${g.closed.length} closed gap${g.closed.length === 1 ? '' : 's'}</summary><p class="muted small">You closed these because the real figures can't be found. They are no longer flagged. Reopen one if you find the data.</p>
         ${g.closed.map((x) => `<div class="row" style="margin:4px 0"><div class="small" style="flex:1">${fmtDate(x.session.start)} · ${esc(x.session.supplier || 'Unknown supplier')}${x.session.odoKm != null ? ' · ' + n0(x.session.odoKm) + ' km' : ''} <span class="muted">· still blank: ${x.missing.filter((m) => m !== 'times').map((m) => label[m]).join(', ').replace(/No /g, '') || 'nothing'}</span></div><button class="btn" data-reopen="${esc(x.id)}" style="padding:4px 10px">Reopen</button></div>`).join('')}</details>` : ''}
-      ${timesOnly.length ? `<details class="card"><summary>${timesOnly.length} charges have a date but no start and end times</summary><p class="muted small">Times only matter for charging speed. Add them if the app still shows them; otherwise leave them.</p>
-        ${timesOnly.map((x) => `<div class="row" style="margin:4px 0">${fmtDate(x.session.start)} · ${esc(x.session.supplier || '')} <button class="btn" data-editid="${esc(x.id)}" style="margin-left:auto;padding:4px 10px">Edit</button></div>`).join('')}</details>` : ''}`;
+      ${timesOnly.length ? `<details class="card" id="timesBox"${timesOpen ? ' open' : ''}><summary>${timesOnly.length} charges have a date but no start and end times</summary><p class="muted small">Times only matter for charging speed. Add them if the app still shows them. Otherwise use the estimate: start 10:00, end worked out from the kWh and your usual charging speed at that site. Estimated times are shaded and left out of your speed figures.</p>
+        ${timesOnly.some((x) => x.fix.start || x.fix.end) ? '<div class="row"><button class="btn primary" id="timesAll">Use all estimated times</button></div>' : ''}
+        ${timesOnly.map((x) => `<div class="row" style="margin:4px 0"><div class="small" style="flex:1">${fmtDate(x.session.start)} · ${esc(x.session.supplier || '')}${x.fix.start || x.fix.end ? ` <span class="muted">· estimate ${fmtTime(x.fix.start || x.session.start)}–${x.fix.end ? fmtTime(x.fix.end) : '?'}</span>` : ''}</div>${x.fix.start || x.fix.end ? `<button class="btn" data-usetimes="${esc(x.id)}" style="padding:4px 10px">Use estimate</button>` : ''}<button class="btn" data-editid="${esc(x.id)}" style="padding:4px 10px">Edit</button></div>`).join('')}</details>` : ''}`;
     const merge = (d) => { S.upsertSession(M.mergeDuplicate(d.keep, d.drop)); S.deleteSession(d.drop.id); };
     el.querySelectorAll('[data-merge]').forEach((b) => b.addEventListener('click', () => { merge(dups[+b.dataset.merge]); toast('Merged'); }));
     if ($('#mergeAll')) $('#mergeAll').addEventListener('click', () => { if (confirm(`Merge all ${dups.length} duplicates?`)) { dups.forEach(merge); toast('Merged'); } });
@@ -556,6 +559,14 @@
       const a = $('[data-applyclose]', card); if (a) a.addEventListener('click', () => { apply(x, true); toast('Estimate used, gap closed', undoGap(x.session)); });
       $('[data-close]', card).addEventListener('click', () => { S.upsertSession({ ...x.session, gapClosed: true }); toast('Gap closed', undoGap(x.session)); });
       $('[data-edit]', card).addEventListener('click', () => { editing = x.id; sessYear = M.toDate(x.session.start)?.getFullYear() ?? 'No date'; show('sessions'); });
+    });
+    const tb = $('#timesBox'); if (tb) tb.addEventListener('toggle', () => { timesOpen = tb.open; });
+    const useTimes = (x) => { const f = {}; ['start', 'end'].forEach((k) => { if (x.fix[k]) f[k] = x.fix[k]; }); apply({ ...x, fix: f }, false); };
+    el.querySelectorAll('[data-usetimes]').forEach((b) => b.addEventListener('click', () => { const x = timesOnly.find((y) => y.id === b.dataset.usetimes); useTimes(x); toast('Estimated times used', undoGap(x.session)); }));
+    const ta = $('#timesAll'); if (ta) ta.addEventListener('click', () => {
+      const list = timesOnly.filter((x) => x.fix.start || x.fix.end);
+      if (!confirm(`Fill in estimated start and end times for ${list.length} charges? They stay shaded as estimates.`)) return;
+      list.forEach(useTimes); toast('Estimated times used');
     });
     el.querySelectorAll('[data-editid]').forEach((b) => b.addEventListener('click', () => { const s = S.sessions().find((y) => y.id === b.dataset.editid); editing = s.id; sessYear = M.toDate(s.start).getFullYear(); show('sessions'); }));
     const all = $('#applyAll'); if (all) all.addEventListener('click', () => {

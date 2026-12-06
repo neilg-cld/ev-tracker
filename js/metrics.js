@@ -70,7 +70,8 @@
       const out = { s, date: d, kWh, cost };
       out.costPerKWh = kWh > 0 && cost != null ? cost / kWh : null;
       out.free = cost === 0;
-      out.minutes = d && e && s.end && s.end.length > 10 && e > d ? (e - d) / 60000 : null;
+      const estTime = (s.estimated || []).some((k) => k === 'start' || k === 'end');
+      out.minutes = !estTime && d && e && s.end && s.end.length > 10 && e > d ? (e - d) / 60000 : null;
       out.kW = out.minutes && kWh ? kWh / (out.minutes / 60) : null;
       if (prev) {
         const pd = prev.date;
@@ -197,6 +198,22 @@
     return { value: median(pick.map((r) => r.costPerKWh)), n: pick.length, supplierUsed: supplier && paid[0].s.supplier === supplier ? supplier : null };
   }
 
+  // Typical charging power (kW) at a site, learned from charges with real start and end times.
+  // Order: same location, then same supplier, then all charges.
+  function typicalKW(rows, location, supplier) {
+    const real = rows.filter((r) => r.kW && r.kW > 1 && r.kW < 60 && !(r.s.estimated || []).some((k) => k === 'start' || k === 'end' || k === 'kWh'));
+    for (const [label, f] of [[location, (r) => location && r.s.location === location], [supplier, (r) => supplier && r.s.supplier === supplier], ['all your charges', () => true]]) {
+      const v = real.filter(f).map((r) => r.kW);
+      if (v.length >= 3) return { value: median(v), n: v.length, basis: label };
+    }
+    return null;
+  }
+  const hhmm = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  function addMinutes(isoLocal, m) {
+    const d = new Date(isoLocal); d.setMinutes(d.getMinutes() + Math.round(m));
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + 'T' + hhmm(d);
+  }
+
   function findGaps(data, settings, now) {
     now = now || new Date();
     const rows = derive(data.sessions, settings);
@@ -231,7 +248,21 @@
           why.push(`cost at €${p.value.toFixed(3)}/kWh, the median ${p.supplierUsed ? p.supplierUsed + ' price' : 'price across all suppliers'} around that date`);
         }
       }
-      if (r.date && s.start && s.start.length === 10) missing.push('times');
+      // Times: assume a 10:00 start and work out the end from kWh and the site's usual charging power
+      const day = (s.start && s.start.slice(0, 10)) || fix.start;
+      const noTime = !s.start || s.start.length === 10;
+      const noEnd = !s.end;
+      if (day && (noTime || noEnd)) {
+        if (r.date) missing.push('times');
+        const startT = noTime ? day + 'T10:00' : s.start;
+        const kwh = r.kWh ?? fix.kWh;
+        const kw = kwh != null ? typicalKW(rows, s.location, s.supplier) : null;
+        if (noTime) fix.start = startT;
+        if (kw && kw.value) {
+          fix.end = addMinutes(startT, kwh / kw.value * 60);
+          why.push(`${noTime ? 'start assumed 10:00; ' : ''}end at ${fix.end.slice(11)} from ${kwh.toFixed(1)} kWh at ${kw.value.toFixed(1)} kW, your typical speed at ${kw.basis} (${kw.n} charges)`);
+        } else if (noTime) why.push('start assumed 10:00');
+      }
       if (missing.length && s.gapClosed) closed.push({ id: s.id, session: s, missing, fix });
       else if (missing.length) gaps.push({ id: s.id, session: s, missing, fix, why, important: missing.some((m) => m !== 'times') });
     });
