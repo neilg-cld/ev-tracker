@@ -4,98 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>EV Tracker</title>
-<meta name="theme-color" content="#0e3d7e">
+<meta name="theme-color" content="#06080b">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<style>
-:root {
-  color-scheme: light;
-  --bg: #f4f5f7; --surface-1: #ffffff; --surface-2: #eef0f3; --line: #dcdfe4;
-  --text-primary: #191919; --text-secondary: #666666; --accent: #1b64be; --accent-ink: #ffffff;
-  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --grid: #e6e8eb;
-  --good: #0a7d24; --warn-bg: #fff4d6; --warn-ink: #6b4a00; --bad: #c42b2b;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #111214; --surface-1: #191919; --surface-2: #232427; --line: #34363a;
-    --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced; --accent-ink: #0b0b0b;
-    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --grid: #2a2c30;
-    --good: #3fbf5c; --warn-bg: #3a2f10; --warn-ink: #f5d98a; --bad: #ff7b7b;
-  }
-}
-* { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text-primary); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-header { position: sticky; top: 0; z-index: 5; background: var(--surface-1); border-bottom: 1px solid var(--line); padding: calc(env(safe-area-inset-top) + 8px) 16px 0; }
-.bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 1100px; margin: 0 auto; }
-h1 { font-size: 18px; margin: 0; }
-#syncState { font-size: 12px; color: var(--text-secondary); }
-#syncState.error { color: var(--bad); }
-nav { display: flex; gap: 2px; max-width: 1100px; margin: 6px auto 0; overflow-x: auto; }
-nav button { flex: 1; background: none; border: 0; border-bottom: 3px solid transparent; padding: 10px 8px; font: inherit; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
-nav button.on { color: var(--text-primary); border-color: var(--accent); font-weight: 600; }
-nav .badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn-bg); color: var(--warn-ink); font-size: 11px; margin-left: 4px; }
-@media (max-width: 480px) { nav button { padding: 10px 4px; font-size: 14px; } header { padding-left: 8px; padding-right: 8px; } }
-main { max-width: 1100px; margin: 0 auto; padding: 16px 16px 80px; }
-section.view { display: none; } section.view.on { display: block; }
-h2 { font-size: 16px; margin: 24px 0 8px; } h2:first-child { margin-top: 0; }
-.muted { color: var(--text-secondary); } .small { font-size: 13px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
-.tile { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-.tile .lab { font-size: 12px; color: var(--text-secondary); }
-.tile .val { font-size: 26px; font-weight: 650; margin: 2px 0; font-variant-numeric: tabular-nums; }
-.tile .val small { font-size: 14px; font-weight: 500; color: var(--text-secondary); }
-.tile .sub { font-size: 12px; color: var(--text-secondary); }
-.delta { font-size: 12px; font-weight: 600; }
-.card { background: var(--surface-1); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
-.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 500px), 1fr)); gap: 12px; }
-.chart h3 { font-size: 14px; margin: 0 0 2px; } .chart p { margin: 0 0 8px; font-size: 12px; color: var(--text-secondary); }
-.chart .canvas { position: relative; height: 240px; }
-.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
-.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
-.banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
-.banner a { color: inherit; font-weight: 600; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-th, td { text-align: right; padding: 7px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th:first-child, td:first-child { text-align: left; }
-th { color: var(--text-secondary); font-weight: 600; font-size: 12px; }
-.scroll { overflow-x: auto; }
-tr.click { cursor: pointer; } tr.click:hover td { background: var(--surface-2); }
-.est { color: var(--warn-ink); background: var(--warn-bg); border-radius: 4px; padding: 0 3px; }
-form .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 12px; }
-label { display: block; font-size: 12px; color: var(--text-secondary); }
-input, select, textarea { width: 100%; font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; margin-top: 3px; }
-input.est { background: var(--warn-bg); }
-textarea { min-height: 60px; }
-.btn { display: inline-block; font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-primary); border-radius: 8px; padding: 9px 14px; cursor: pointer; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.btn.danger { color: var(--bad); }
-.btn.big { width: 100%; padding: 16px; font-size: 16px; }
-.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
-.preview { font-size: 13px; color: var(--text-secondary); margin-top: 8px; }
-.gap h4 { margin: 0 0 4px; font-size: 14px; }
-.chips span { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--surface-2); margin: 0 4px 4px 0; }
-.chips span.imp { background: var(--warn-bg); color: var(--warn-ink); }
-.toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text-primary); color: var(--surface-1); padding: 10px 16px; border-radius: 8px; font-size: 14px; z-index: 20; opacity: 0; transition: opacity .2s; pointer-events: none; }
-.toast.on { opacity: 1; }
-.toast.act { pointer-events: auto; }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.seg button { border: 0; background: var(--surface-1); padding: 6px 12px; font: inherit; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
-.seg button.on { background: var(--surface-2); color: var(--text-primary); font-weight: 600; }
-.tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 9px; }
-.tag.fill { background: var(--warn-bg); color: var(--warn-ink); } .tag.new { background: var(--accent); color: var(--accent-ink); }
-.tag.diff { background: var(--bad); color: var(--surface-1); } .tag.same { background: var(--surface-2); color: var(--text-secondary); }
-table.review th:nth-child(-n+3), table.review td:nth-child(-n+3) { text-align: left; }
-table.review td.detail { white-space: normal; text-align: left; min-width: 180px; font-size: 12px; color: var(--text-secondary); }
-.empty { text-align: center; padding: 40px 10px; }
-</style>
+<link rel="stylesheet" href="css/app.css">
+<link rel="preload" href="vendor/fonts/saira-semi-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
 <header>
-  <div class="bar"><h1>EV Tracker <span id="ver" class="muted" style="font-size:12px;font-weight:400"></span></h1><span id="syncState"></span></div>
-  <nav id="nav">
+  <div class="bar"><h1><span class="logo"><svg viewBox="0 0 512 512" aria-hidden="true"><path d="M286 64 150 288h92l-28 160 148-232h-96z" fill="#fff"/></svg></span>EV Tracker <span id="ver"></span></h1><span id="syncState"></span></div>
+  <nav id="nav" aria-label="Main">
     <button data-v="dash" class="on">Dashboard</button>
     <button data-v="add">Add</button>
     <button data-v="sessions">Sessions</button>

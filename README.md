@@ -4,13 +4,14 @@ A personal app for tracking public EV charging: cost, energy, distance and effic
 
 - **Live app:** https://neilg-cld.github.io/ev-tracker/
 - **Data:** not in this repo. It lives in a secret Gist on your GitHub account (file `ev-tracker-data.json`) and in each browser's local storage. Every save is a Gist revision you can restore.
-- **No build step.** Plain HTML, CSS and JavaScript. Chart.js 4 is vendored in `vendor/`.
+- **No build step.** Plain HTML, CSS and JavaScript. Chart.js 4 and the Saira Semi Condensed font (SIL Open Font License, `vendor/fonts/OFL-Saira.txt`) are vendored in `vendor/`.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `index.html` | Page shell and styles |
+| `index.html` | Page shell |
+| `css/app.css` | Cockpit theme and instrument cluster styles |
 | `js/metrics.js` | All calculations (pure, no DOM): derived values per charge, 12-month windows, monthly and yearly series, gap finder, sync merge |
 | `js/store.js` | Local storage and Gist sync |
 | `js/reader.js` | Reads charging-app screenshots with Claude, using the user's own Anthropic API key |

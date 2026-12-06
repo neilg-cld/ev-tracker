@@ -14,8 +14,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.7.0';
+  const APP_VERSION = '1.8.0';
   const CHANGELOG = [
+    ['1.8.0', '2026-12-06', ['New look: the dashboard is now an instrument cluster, with a cost dial (€ per 100 km, with the petrol red line) and an efficiency dial, needles that sweep on start-up, and a ghost marker for the previous 12 months', 'Centre display: savings against petrol, odometer, battery level after your last charge, last charge details and one message at a time for anything that needs you', 'Warning lights for eco, gaps, charges to log, sync and backup; tap one to go straight to it', 'Trip computers A (last 12 months) and B (since you started), and a price-per-kWh bar for each network', 'Dark cockpit theme throughout, with a bottom tab bar on phones']],
     ['1.7.0', '2026-12-06', ['Estimated charge times: where a start or end time is missing, the start is assumed to be 10:00 and the end is worked out from the kWh and your usual charging speed at that site (or that supplier, or all charges)', 'Use estimate for one charge, or Use all estimated times', 'Estimated times are shaded and left out of your charging speed figures']],
     ['1.6.0', '2026-12-06', ['Close a gap when the real data can\'t be found: use the estimate and close, or close and leave blank', 'Closed gaps are listed on the Gaps page and can be reopened', 'Dashboard warnings ignore closed gaps']],
     ['1.5.0', '2026-12-06', ['Undo straight after deleting a charge', 'Recently deleted list at the foot of Sessions, with Restore', 'Charges deleted by earlier versions can be found in your Gist version history and restored']],
@@ -64,7 +65,7 @@
 
   let view = 'dash';
   let charts = [];
-  let dashRange = 'all';
+  let dashRange = '3y';
 
   function toast(msg, action) {
     const t = $('#toast');
@@ -95,15 +96,96 @@
     return [...set].sort();
   }
 
-  // ================= Dashboard =================
+  // ================= Dashboard: instrument cluster =================
+  const ICON = {
+    dash: '<path d="M3.5 16a8.5 8.5 0 1 1 17 0"/><path d="m12 16 4.5-5"/><circle cx="12" cy="16" r="1.6"/>',
+    add: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
+    sessions: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+    gaps: '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+    settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+    check: '<path d="M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13"/><circle cx="12" cy="12" r="6"/><path d="M12 9v3.5M12 15v.3"/>',
+    plug: '<path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5"/>',
+    cloud: '<path d="M7 18.5h10a4 4 0 0 0 .6-8 6 6 0 0 0-11.6 1.6A3.5 3.5 0 0 0 7 18.5z"/>',
+    backup: '<path d="M12 4v10M8 10.5l4 4 4-4M5 19.5h14"/>',
+    leaf: '<path d="M5 19.5C5 11 11 5.5 20 4.5c-.8 9.5-6.5 15-15 15"/><path d="m5 19.5 8-8"/>',
+  };
+  const svgI = (k, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${ICON[k]}</svg>`;
+  const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let swept = false;
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  // A round gauge: 270° sweep, ticks, zones, value arc, needle and a ghost marker for the previous period.
+  function dial(o) {
+    const C = 100, R = 82, A0 = 135, SPAN = 270;
+    const t = (v) => Math.max(0, Math.min(1, (v - o.min) / (o.max - o.min)));
+    const ang = (v) => A0 + SPAN * t(v);
+    const pt = (r, a) => [C + r * Math.cos(a * Math.PI / 180), C + r * Math.sin(a * Math.PI / 180)].map((n) => n.toFixed(2));
+    const arc = (r, v0, v1) => { const a0 = ang(v0), a1 = ang(v1); const [x0, y0] = pt(r, a0), [x1, y1] = pt(r, a1); return `M${x0} ${y0}A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1} ${y1}`; };
+    const id = o.id;
+    let ticks = '';
+    for (let v = o.min; v <= o.max + 1e-9; v += o.minor) {
+      const maj = Math.abs(v / o.major - Math.round(v / o.major)) < 1e-6;
+      const a = ang(v), [x0, y0] = pt(maj ? R - 9 : R - 5, a), [x1, y1] = pt(R - 1, a);
+      ticks += `<line class="tk${maj ? ' maj' : ''}" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"/>`;
+      if (maj) { const [lx, ly] = pt(R - 20, a); ticks += `<text class="tl" x="${lx}" y="${ly}">${o.tickFmt ? o.tickFmt(v) : v}</text>`; }
+    }
+    const zones = (o.zones || []).map((z) => `<path d="${arc(R + 6, z.from, z.to)}" stroke="${z.color}" stroke-width="2.5" fill="none" stroke-linecap="round" opacity=".9"/>${z.label ? (() => { const [x, y] = pt(R + 15, ang(z.from)); return `<text x="${x}" y="${y}" fill="${z.color}" style="font:600 7px var(--num);letter-spacing:.12em" text-anchor="middle" dominant-baseline="central">${z.label}</text>`; })() : ''}`).join('');
+    const L = (2 * Math.PI * R * SPAN / 360).toFixed(1);
+    const ghost = o.ghost != null ? `<g class="ghost" style="transform:rotate(${ang(o.ghost)}deg)"><path d="M${C + R + 2} ${C}l7 -4v8z" fill="#c9d2dc" opacity=".75"/></g>` : '';
+    return `<div class="dialw"><div class="dial" role="img" aria-label="${esc(o.aria)}">
+      <svg viewBox="-12 -12 224 224">
+        <defs>
+          <radialGradient id="${id}F" cx="50%" cy="42%" r="60%"><stop offset="0" stop-color="#16202b"/><stop offset=".75" stop-color="#0a0e13"/><stop offset="1" stop-color="#05070a"/></radialGradient>
+          <linearGradient id="${id}B" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b6774"/><stop offset=".5" stop-color="#1c232b"/><stop offset="1" stop-color="#3b4550"/></linearGradient>
+          <linearGradient id="${id}V" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${o.c0}"/><stop offset="1" stop-color="${o.c1}"/></linearGradient>
+          <linearGradient id="${id}N" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff9a7a"/><stop offset="1" stop-color="var(--needle)"/></linearGradient>
+          <filter id="${id}G" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+        </defs>
+        <circle cx="100" cy="100" r="99" fill="none" stroke="url(#${id}B)" stroke-width="3"/>
+        <circle cx="100" cy="100" r="96.5" fill="url(#${id}F)"/>
+        <path d="${arc(R, o.min, o.max)}" stroke="rgba(255,255,255,.06)" stroke-width="7" fill="none" stroke-linecap="round"/>
+        <path class="fill" d="${arc(R, o.min, o.max)}" stroke="url(#${id}V)" stroke-width="7" fill="none" stroke-linecap="round" stroke-dasharray="${L}" stroke-dashoffset="${L}" data-len="${L}" data-t="${o.value == null ? 0 : t(o.value)}" filter="url(#${id}G)"/>
+        ${zones}${ticks}${ghost}
+        <g class="needle" data-a0="${A0}" data-a1="${A0 + SPAN}" data-a="${o.value == null ? A0 : ang(o.value)}" style="transform:rotate(${A0}deg)" filter="url(#${id}G)">
+          <path d="M84 98.6 L100 97.4 L176 99.5 Q178 100 176 100.5 L100 102.6 L84 101.4 Z" fill="url(#${id}N)"/>
+        </g>
+        <circle cx="100" cy="100" r="8" fill="#151b22" stroke="#3a4652" stroke-width="1.5"/><circle cx="100" cy="100" r="2.5" fill="var(--needle)"/>
+      </svg>
+      <div class="read"><b>${o.read}</b><span>${o.unit}</span></div>
+    </div><div class="cap">${o.cap}</div>${o.chip || ''}</div>`;
+  }
+  function animateDials(root) {
+    const needles = [...root.querySelectorAll('.needle')], fills = [...root.querySelectorAll('.dial .fill')];
+    const set = (frac) => {
+      needles.forEach((n) => { n.style.transform = `rotate(${frac == null ? n.dataset.a : +n.dataset.a0 + (n.dataset.a1 - n.dataset.a0) * frac}deg)`; });
+      fills.forEach((f) => { f.style.strokeDashoffset = f.dataset.len * (1 - (frac == null ? +f.dataset.t : frac)); });
+    };
+    if (swept || reduceMotion()) { root.querySelectorAll('.needle,.dial .fill').forEach((n) => { n.style.transition = 'none'; }); set(null); swept = true; return; }
+    swept = true; // ignition self-test: sweep to full scale, then settle on the reading
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      needles.forEach((n) => n.classList.add('sweep')); set(1);
+      setTimeout(() => { needles.forEach((n) => n.classList.remove('sweep')); set(null); }, 800);
+    }));
+  }
+  function chip(cur, prev, lowerIsBetter, fmt) {
+    if (cur == null || prev == null || !prev) return '';
+    const p = (cur - prev) / prev * 100, flat = Math.abs(p) < 1, good = lowerIsBetter ? p < 0 : p > 0;
+    return `<i class="${flat ? 'i-flat' : good ? 'i-good' : 'i-bad'}" title="Prior 12 months: ${fmt(prev)}">${p > 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}% vs ${fmt(prev)}</i>`;
+  }
   function delta(cur, prev, lowerIsBetter, fmt) {
     if (cur == null || prev == null || !prev) return '';
-    const p = (cur - prev) / prev * 100;
-    const good = lowerIsBetter ? p < 0 : p > 0;
+    const p = (cur - prev) / prev * 100, good = lowerIsBetter ? p < 0 : p > 0;
     const col = Math.abs(p) < 1 ? 'var(--text-secondary)' : good ? 'var(--good)' : 'var(--bad)';
-    return `<span class="delta" style="color:${col}">${p > 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}%</span> <span>vs ${fmt(prev)} prior 12 months</span>`;
+    return `<span style="color:${col}">${p > 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}%</span> vs ${fmt(prev)}`;
   }
-  function tile(lab, val, sub) { return `<div class="tile"><div class="lab">${lab}</div><div class="val">${val}</div><div class="sub">${sub || ''}</div></div>`; }
+  const cell = (k, v, d) => `<div><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d || '&nbsp;'}</div></div>`;
+  function odoDigits(km) {
+    if (km == null) return '';
+    const s = Math.round(km).toString().padStart(6, '0');
+    return `<div class="odo" aria-label="Odometer ${n0(km)} km">${[...s].map((d, i) => (i === s.length - 3 ? '<span class="sep"></span>' : '') + `<span class="dg">${d}</span>`).join('')}<small>KM</small></div>`;
+  }
+  function clockText() { const d = new Date(); return [`${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`, d.toTimeString().slice(0, 5)]; }
+  setInterval(() => { const c = $('#mClock'); if (c) c.textContent = clockText()[1]; }, 15000);
 
   function renderDash() {
     const el = $('#v-dash');
@@ -111,65 +193,145 @@
     const st = S.settings();
     const data = S.view();
     if (!data.sessions.length) {
-      el.innerHTML = `<div class="card empty"><h2>No charging data yet</h2><p class="muted">Import your history in Settings, or add your first charge.</p>
+      el.innerHTML = `<div class="card empty"><h2 style="justify-content:center">No charging data yet</h2><p class="muted">Import your history in Settings, or add your first charge.</p>
         <div class="row" style="justify-content:center"><a class="btn primary" data-go="settings" href="#">Import history</a><a class="btn" data-go="add" href="#">Add a charge</a></div></div>`;
       return;
     }
     const c = M.compute(data, st);
     const g = M.findGaps(data, st);
     const L = c.last12, P = c.prev12, life = c.life;
+    const car = esc(st.petrolCar.split(' ').slice(0, 2).join(' '));
     const missing = g.gaps.filter((x) => x.important).length;
-    let banner = '';
     const yAgo = new Date(Date.now() - 365 * 86400000);
     const openNoCost = g.gaps.filter((x) => x.missing.includes('cost') && M.toDate(x.session.start) >= yAgo).length;
-    if (openNoCost || missing) {
-      banner = `<div class="banner">${openNoCost ? `${openNoCost} charge${openNoCost > 1 ? 's' : ''} in the last 12 months ${openNoCost > 1 ? 'have' : 'has'} no cost, so recent spend and cost per 100 km read low. ` : ''}<a href="#" data-go="gaps">Fill ${missing} gap${missing === 1 ? '' : 's'}</a></div>`;
-    }
-    if (g.daysSinceLast > 21) banner += `<div class="banner">Last charge logged ${g.daysSinceLast} days ago (${fmtDate(c.last.toISOString())}). <a href="#" data-go="add">Add recent charges</a></div>`;
+    const lastBackup = S.dev.lastBackup ? new Date(S.dev.lastBackup) : null;
+    const backupDue = !lastBackup || Date.now() - lastBackup > 30 * 86400000;
+    const eco = L.per100 != null && L.per100 < c.petrolPer100 * 0.5;
+    const syncCls = !S.dev.token ? '' : S.sync.state === 'error' ? 'on red' : S.sync.state === 'ok' ? 'on green' : 'on blue';
 
-    const saving = life.petrol - life.spend;
-    el.innerHTML = `${banner}
-      <h2>Last 12 months</h2>
-      <div class="tiles">
-        ${tile('Cost per 100 km', eur(L.per100), delta(L.per100, P.per100, true, (v) => eur(v)))}
-        ${tile('Average price paid per kWh', eur(L.perKWh, 3), delta(L.perKWh, P.perKWh, true, (v) => eur(v, 3)))}
-        ${tile('Spend', eur(L.spend, 0), `${eur(L.spend / 12, 0)} a month · ${L.n} charges`)}
-        ${tile('Distance', n0(L.km) + '<small> km</small>', `${n0(L.km / 52)} km a week`)}
-        ${tile('Efficiency', n1(L.kmPerKWh) + '<small> km/kWh</small>', delta(L.kmPerKWh, P.kmPerKWh, false, (v) => n1(v)))}
-        ${tile('Average cost per charge', eur(L.perCharge), `${n0(L.kWh / (L.n || 1))} kWh a charge`)}
+    // Message centre: one message, most important first
+    let msg = '';
+    if (g.unlogged) msg = `<a class="msg amber" href="#" data-go="add">${svgI('plug')}<span>About ${g.unlogged.estCharges} charge${g.unlogged.estCharges === 1 ? '' : 's'} missing since ${fmtDate(g.unlogged.since.toISOString())}. Tap to add them from your apps.</span></a>`;
+    else if (g.daysSinceLast > 21) msg = `<a class="msg amber" href="#" data-go="add">${svgI('plug')}<span>No charge logged for ${g.daysSinceLast} days. Tap to add recent charges.</span></a>`;
+    else if (missing) msg = `<a class="msg amber" href="#" data-go="gaps">${svgI('check')}<span>${missing} charge${missing === 1 ? ' has' : 's have'} missing figures${openNoCost ? `, ${openNoCost} in the last 12 months with no cost, so recent figures read low` : ''}. Tap to review.</span></a>`;
+    else if (backupDue) msg = `<a class="msg" href="#" id="msgBackup">${svgI('backup')}<span>${lastBackup ? 'Last backup over a month ago.' : 'No backup downloaded on this device yet.'} Tap to download one.</span></a>`;
+
+    const lastRow = [...c.rows].reverse().find((r) => r.date);
+    const ls = lastRow && lastRow.s;
+    const battPct = ls && ls.endPct != null ? +ls.endPct : null;
+    const maxSpend = Math.max(life.spend, life.petrol) || 1;
+    const [dTxt, tTxt] = clockText();
+    const p100Max = Math.max(10, Math.ceil(c.petrolPer100 * 1.2 / 2) * 2);
+
+    const d1 = dial({
+      id: 'dC', min: 0, max: p100Max, major: 2, minor: 0.5, value: L.per100, ghost: P.per100, c0: '#1f8bff', c1: '#36e0c8',
+      tickFmt: (v) => '€' + v,
+      zones: [{ from: 0, to: c.petrolPer100 * 0.5, color: '#36e0c8' }, { from: c.petrolPer100, to: p100Max, color: '#ff4f4f', label: 'PETROL' }],
+      read: eur(L.per100), unit: 'per 100 km', chip: chip(L.per100, P.per100, true, (v) => eur(v)), cap: 'Cost · 12 months',
+      aria: `Cost per 100 km over the last 12 months: ${eur(L.per100)}. Petrol ${car}: ${eur(c.petrolPer100)}.`,
+    });
+    const d2 = dial({
+      id: 'dE', min: 0, max: 10, major: 2, minor: 0.5, value: L.kmPerKWh, ghost: P.kmPerKWh, c0: '#2a6fe0', c1: '#7cc4ff',
+      zones: [{ from: 7, to: 10, color: '#3fd17a', label: 'ECO' }],
+      read: n1(L.kmPerKWh), unit: 'km / kWh', chip: chip(L.kmPerKWh, P.kmPerKWh, false, (v) => n1(v)), cap: 'Efficiency · 12 months',
+      aria: `Efficiency over the last 12 months: ${n1(L.kmPerKWh)} km per kWh.`,
+    });
+
+    // Price ladder
+    const sups = c.suppliers.filter((s) => s.n > 0).sort((a, b) => (a.perKWh ?? -1) - (b.perKWh ?? -1));
+    const pMax = Math.max(0.8, Math.ceil(Math.max(...sups.map((s) => s.perKWh || 0)) * 10) / 10);
+    const seg = 30;
+    const priceCol = (v) => (v < 0.45 ? 'var(--series-3)' : v < 0.62 ? 'var(--series-1)' : 'var(--series-2)');
+    const ladder = sups.map((s) => {
+      const on = s.perKWh == null ? 0 : Math.max(1, Math.round(s.perKWh / pMax * seg));
+      return `<div class="ln"><div class="nm">${esc(s.name)}<small>${s.n} charge${s.n === 1 ? '' : 's'}${s.lastPrice ? ' · last ' + eur(s.lastPrice, 2) : ''}</small></div>
+        <div class="lbar" style="--c:${s.perKWh == null ? 'var(--good)' : priceCol(s.perKWh)}">${Array.from({ length: seg }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}${L.perKWh ? `<span class="avg" style="left:calc(${(L.perKWh / pMax * 100).toFixed(1)}% - 1px)" title="Your 12-month average ${eur(L.perKWh, 3)}"></span>` : ''}</div>
+        <div class="pv">${s.perKWh == null ? 'Free' : eur(s.perKWh, 3)}</div></div>`;
+    }).join('');
+    const every = L.n ? Math.round(365 / L.n) : null;
+
+    el.innerHTML = `
+      <div class="cluster">
+        <div class="tells" role="group" aria-label="Warning lights">
+          <button class="tell ${eco ? 'on green' : ''}" title="${eco ? 'Eco: costing under half of petrol' : 'Eco light: on when you run at under half the cost of petrol'}" aria-label="Eco">${svgI('leaf')}</button>
+          <button class="tell ${missing ? 'on amber' : ''}" data-go="gaps" title="${missing ? missing + ' charges with missing figures' : 'No gaps'}" aria-label="Gaps">${svgI('check')}</button>
+          <button class="tell ${g.unlogged || g.daysSinceLast > 21 ? 'on amber' : ''}" data-go="add" title="${g.unlogged ? 'Charges missing since ' + fmtDate(g.unlogged.since.toISOString()) : 'Charges up to date'}" aria-label="Charges to log">${svgI('plug')}</button>
+          <button class="tell ${syncCls}" data-go="settings" title="${!S.dev.token ? 'Sync not set up on this device' : S.sync.state === 'error' ? 'Sync error' : 'Synced'}" aria-label="Sync">${svgI('cloud')}</button>
+          <button class="tell ${backupDue ? 'on amber' : ''}" id="tellBackup" title="${lastBackup ? 'Last backup ' + fmtDate(lastBackup.toISOString()) : 'No backup yet'}. Tap to download." aria-label="Backup">${svgI('backup')}</button>
+        </div>
+        <div class="cl-grid">
+          ${d1}
+          <div class="mid">
+            <div class="top"><span>${dTxt}</span><span id="mClock">${tTxt}</span></div>
+            ${msg}
+            <div class="save"><div class="lab">Saved vs ${car} · since ${c.first ? MONTHS[c.first.getMonth()] + ' ' + c.first.getFullYear() : ''}</div><b data-count="${Math.round(life.petrol - life.spend)}">${eur(life.petrol - life.spend, 0)}</b></div>
+            <div class="vs">
+              <div class="r"><span>EV</span><span class="t"><i style="background:linear-gradient(90deg,#1f8bff,#36e0c8)" data-w="${(life.spend / maxSpend * 100).toFixed(1)}"></i></span><em>${eur(life.spend, 0)}</em></div>
+              <div class="r"><span>PETROL</span><span class="t"><i style="background:linear-gradient(90deg,#b8481a,#e76624)" data-w="${(life.petrol / maxSpend * 100).toFixed(1)}"></i></span><em>${eur(life.petrol, 0)}</em></div>
+            </div>
+            ${odoDigits(Math.max(c.lastOdo || 0, (g.unlogged && g.unlogged.toKm) || 0) || null)}
+            ${battPct != null ? `<div class="batt" title="Battery at the end of your last logged charge"><span class="lab">Batt</span><div class="cells${battPct < 30 ? ' low' : ''}">${Array.from({ length: 10 }, (_, i) => `<i class="${i < Math.round(battPct / 10) ? 'on' : ''}"></i>`).join('')}</div><b>${battPct}%</b></div>` : ''}
+            ${ls ? `<div class="last"><span class="lab">Last charge</span><br><b>${fmtDate(ls.start)}</b> · ${esc([ls.supplier, ls.location].filter(Boolean).join(', ') || 'Unknown')}${lastRow.kWh != null ? ' · ' + n1(lastRow.kWh) + ' kWh' : ''}${lastRow.cost != null ? ' · ' + eur(lastRow.cost) : ''}${lastRow.costPerKWh ? ' <span class="muted">(' + eur(lastRow.costPerKWh, 2) + '/kWh)</span>' : ''}</div>` : ''}
+          </div>
+          ${d2}
+        </div>
       </div>
-      <h2>Since July 2022</h2>
-      <div class="tiles">
-        ${tile('Saved vs ' + esc(st.petrolCar.split(' ').slice(0, 2).join(' ')), eur(saving, 0), `Petrol ${eur(life.petrol, 0)} vs EV ${eur(life.spend, 0)}`)}
-        ${tile('Cost per 100 km', eur(life.per100), `${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}: ${eur(c.petrolPer100)}`)}
-        ${tile('Total spend', eur(life.spend, 0), `${n0(life.kWh)} kWh · ${c.rows.length} charges`)}
-        ${tile('Odometer', n0(c.lastOdo) + '<small> km</small>', `${n1(life.kmPerKWh)} km/kWh lifetime`)}
+
+      <div class="trips">
+        <div class="trip"><header><b><em>A</em>Last 12 months</b><span>vs prior 12</span></header><div class="ro">
+          ${cell('Spend', eur(L.spend, 0), `${eur(L.spend / 12, 0)} a month`)}
+          ${cell('Distance', n0(L.km) + '<small>km</small>', `${n0(L.km / 52)} km a week`)}
+          ${cell('Energy', n0(L.kWh) + '<small>kWh</small>', `${n0(L.kWh / (L.n || 1))} kWh a charge`)}
+          ${cell('Price paid', eur(L.perKWh, 3) + '<small>/kWh</small>', delta(L.perKWh, P.perKWh, true, (v) => eur(v, 3)))}
+          ${cell('Per charge', eur(L.perCharge), delta(L.perCharge, P.perCharge, true, (v) => eur(v)))}
+          ${cell('Charges', n0(L.n), every ? `every ${every} days` : '')}
+        </div></div>
+        <div class="trip"><header><b><em>B</em>Since ${c.first ? MONTHS[c.first.getMonth()] + ' ' + c.first.getFullYear() : 'start'}</b><span>lifetime</span></header><div class="ro">
+          ${cell('Spend', eur(life.spend, 0), `petrol ${eur(life.petrol, 0)}`)}
+          ${cell('Distance', n0(life.km) + '<small>km</small>', `${n1(life.kmPerKWh)} km/kWh`)}
+          ${cell('Energy', n0(life.kWh) + '<small>kWh</small>', `${n0(c.rows.length)} charges`)}
+          ${cell('Cost /100 km', eur(life.per100), `${car} ${eur(c.petrolPer100)}`)}
+          ${cell('Price paid', eur(life.perKWh, 3) + '<small>/kWh</small>', 'average, paid charges')}
+          ${cell('Saved', `<span style="color:var(--good)">${eur(life.petrol - life.spend, 0)}</span>`, `${life.petrol ? Math.round((1 - life.spend / life.petrol) * 100) : 0}% less than petrol`)}
+        </div></div>
       </div>
-      <div class="row" style="margin-top:20px"><div class="seg" id="range">
-        ${[['all', 'All time'], ['3y', '3 years'], ['1y', '12 months']].map(([k, t]) => `<button data-r="${k}" class="${dashRange === k ? 'on' : ''}">${t}</button>`).join('')}
+
+      <h2>Price per kWh by network</h2>
+      <div class="card"><div class="ladder">${ladder}</div>
+        <p class="small muted" style="margin:12px 0 0">Average price paid, all time. The white marker is your 12-month average (${eur(L.perKWh, 3)}).</p></div>
+
+      <div class="sechead"><h2>Trends</h2><div class="modes" id="range" role="group" aria-label="Period">
+        ${[['1y', '12M'], ['3y', '3Y'], ['all', 'All']].map(([k, t]) => `<button data-r="${k}" class="${dashRange === k ? 'on' : ''}">${t}</button>`).join('')}
       </div></div>
-      <div class="charts" style="margin-top:10px">
+      <div class="charts">
         <div class="card chart"><h3>Monthly spend</h3><p>Euro spent on charging each month</p><div class="canvas"><canvas id="cSpend"></canvas></div></div>
-        <div class="card chart"><h3>Cost per 100 km, rolling 12 months</h3><p>What driving costs you, smoothed over the year to remove seasonal swings. Dashed line: ${esc(st.petrolCar)} on petrol</p><div class="canvas"><canvas id="c100"></canvas></div>
-          <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}</span></div></div>
+        <div class="card chart"><h3>Cost per 100 km, rolling 12 months</h3><p>Smoothed over the year to remove seasonal swings. Dashed: ${esc(st.petrolCar)} on petrol</p><div class="canvas"><canvas id="c100"></canvas></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${car}</span></div></div>
         <div class="card chart"><h3>Price paid per kWh</h3><p>Each dot is one paid charge. Free charges are left out</p><div class="canvas"><canvas id="cKWh"></canvas></div><div class="legend" id="kwhLegend"></div></div>
-        <div class="card chart"><h3>Cumulative cost: EV vs petrol</h3><p>Running total of what you spent, against the same distance in the ${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}</p><div class="canvas"><canvas id="cCum"></canvas></div>
-          <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${esc(st.petrolCar.split(' ').slice(0, 2).join(' '))}</span></div></div>
-        <div class="card chart"><h3>Efficiency by month of year</h3><p>Average km per kWh, all years combined. Winter costs range</p><div class="canvas"><canvas id="cSeason"></canvas></div></div>
+        <div class="card chart"><h3>Cumulative cost: EV vs petrol</h3><p>Running total against the same distance in the ${car}</p><div class="canvas"><canvas id="cCum"></canvas></div>
+          <div class="legend"><span><i style="background:var(--series-1)"></i>Your EV</span><span><i style="background:var(--series-2)"></i>Petrol ${car}</span></div></div>
+        <div class="card chart"><h3>Efficiency by month of year</h3><p>Average km per kWh, all years combined. Winter cuts range</p><div class="canvas"><canvas id="cSeason"></canvas></div></div>
         <div class="card chart"><h3>Spend by supplier</h3><p>All-time euro spent with each network</p><div class="canvas"><canvas id="cSup"></canvas></div></div>
       </div>
       <h2>Year by year</h2>
       <div class="card scroll"><table><thead><tr><th>Year</th><th>Charges</th><th>km</th><th>kWh</th><th>Spend</th><th>€/kWh paid</th><th>€/100 km</th><th>km/kWh</th><th>Saved vs petrol</th></tr></thead><tbody>
-        ${c.years.slice().reverse().map((y) => `<tr><td>${y.year}${y.missingCost ? ` <span class="est" title="${y.missingCost} charges with no cost">${y.missingCost} missing</span>` : ''}</td><td>${y.n}</td><td>${n0(y.km)}</td><td>${n0(y.kWh)}</td><td>${eur(y.spend, 0)}</td><td>${eur(y.perKWh, 3)}</td><td>${eur(y.per100)}</td><td>${n1(y.kmPerKWh)}</td><td>${eur(y.petrol - y.spend, 0)}</td></tr>`).join('')}
+        ${c.years.slice().reverse().map((y) => `<tr><td>${y.year}${y.missingCost ? ` <span class="est" title="${y.missingCost} charges with no cost">${y.missingCost} missing</span>` : ''}</td><td>${y.n}</td><td>${n0(y.km)}</td><td>${n0(y.kWh)}</td><td>${eur(y.spend, 0)}</td><td>${eur(y.perKWh, 3)}</td><td>${eur(y.per100)}</td><td>${n1(y.kmPerKWh)}</td><td style="color:var(--good)">${eur(y.petrol - y.spend, 0)}</td></tr>`).join('')}
       </tbody></table></div>
       <h2>Suppliers</h2>
       <div class="card scroll"><table><thead><tr><th>Supplier</th><th>Charges</th><th>kWh</th><th>Spend</th><th>Average €/kWh</th><th>Last price paid</th></tr></thead><tbody>
         ${c.suppliers.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.n}</td><td>${n0(s.kWh)}</td><td>${eur(s.spend, 0)}</td><td>${s.perKWh == null ? 'Free' : eur(s.perKWh, 3)}</td><td>${s.lastPrice ? eur(s.lastPrice, 3) + ' <span class="muted">(' + fmtDate(s.last.toISOString()).replace(/^\d+ /, '') + ')</span>' : '–'}</td></tr>`).join('')}
       </tbody></table></div>
       <p class="muted small" style="margin-top:24px">EV Tracker v${APP_VERSION} · <a href="#" data-go="settings">What's new</a> · <a href="#" id="dashBackup">Download backup</a></p>`;
-    $('#dashBackup').addEventListener('click', (e) => { e.preventDefault(); downloadBackup(); });
-
+    const bk = (e) => { e.preventDefault(); downloadBackup(); renderDash(); };
+    $('#dashBackup').addEventListener('click', bk);
+    $('#tellBackup').addEventListener('click', bk);
+    if ($('#msgBackup')) $('#msgBackup').addEventListener('click', bk);
     $('#range').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { dashRange = b.dataset.r; renderDash(); } });
+    const first = !swept;
+    animateDials(el);
+    const bars = el.querySelectorAll('.vs .t i');
+    if (first && !reduceMotion()) requestAnimationFrame(() => requestAnimationFrame(() => bars.forEach((b) => { b.style.width = b.dataset.w + '%'; })));
+    else bars.forEach((b) => { b.style.transition = 'none'; b.style.width = b.dataset.w + '%'; });
     drawCharts(c, st);
   }
 
@@ -180,7 +342,11 @@
     const lab = months.map((m) => MONTHS[m.date.getMonth()] + ' ' + String(m.date.getFullYear()).slice(2));
     const s1 = css('--series-1'), s2 = css('--series-2'), s3 = css('--series-3'), grid = css('--grid'), ink2 = css('--text-secondary'), surf = css('--surface-1');
     Chart.defaults.color = ink2;
-    Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+    Chart.defaults.borderColor = grid;
+    Object.assign(Chart.defaults.plugins.tooltip, { backgroundColor: 'rgba(12,16,22,.96)', borderColor: 'rgba(255,255,255,.14)', borderWidth: 1, padding: 10, cornerRadius: 10, titleColor: '#e9eef3', bodyColor: '#c9d2dc', titleFont: { family: 'Saira SC', weight: '600', size: 13 }, bodyFont: { family: 'Saira SC', size: 12 }, boxPadding: 4 });
+    const fade = (color, a0 = 0.35) => (ctx) => { const { chart } = ctx; const ca = chart.chartArea; if (!ca) return color; const gr = chart.ctx.createLinearGradient(0, ca.top, 0, ca.bottom); gr.addColorStop(0, color + Math.round(a0 * 255).toString(16).padStart(2, '0')); gr.addColorStop(1, color + '00'); return gr; };
+    const barGrad = (color) => (ctx) => { const { chart } = ctx; const ca = chart.chartArea; if (!ca) return color; const gr = chart.ctx.createLinearGradient(0, ca.bottom, 0, ca.top); gr.addColorStop(0, color + '99'); gr.addColorStop(1, color); return gr; };
+    Chart.defaults.font.family = 'Saira SC, system-ui, sans-serif';
     Chart.defaults.font.size = 11;
     const base = (yTitle, yFmt) => ({
       responsive: true, maintainAspectRatio: false, animation: false,
@@ -195,14 +361,14 @@
 
     charts.push(new Chart($('#cSpend'), {
       type: 'bar',
-      data: { labels: lab, datasets: [{ label: 'Spend', data: months.map((m) => +m.spend.toFixed(2)), backgroundColor: s1, borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 18 }] },
+      data: { labels: lab, datasets: [{ label: 'Spend', data: months.map((m) => +m.spend.toFixed(2)), backgroundColor: barGrad(s1), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 18 }] },
       options: base('€', (v) => '€' + Math.round(v)),
     }));
 
     const roll = months.map((m) => (m.roll12 == null ? null : +m.roll12.toFixed(2)));
     charts.push(new Chart($('#c100'), {
       type: 'line',
-      data: { labels: lab, datasets: [line('Your EV', roll, s1), line('Petrol', months.map(() => +c.petrolPer100.toFixed(2)), s2, { borderDash: [6, 4], pointHoverRadius: 0 })] },
+      data: { labels: lab, datasets: [line('Your EV', roll, s1, { fill: 'origin', backgroundColor: fade(s1) }), line('Petrol', months.map(() => +c.petrolPer100.toFixed(2)), s2, { borderDash: [6, 4], pointHoverRadius: 0 })] },
       options: base('€ per 100 km', (v) => '€' + Number(v).toFixed(2)),
     }));
 
@@ -228,13 +394,13 @@
 
     charts.push(new Chart($('#cCum'), {
       type: 'line',
-      data: { labels: lab, datasets: [line('Your EV', months.map((m) => Math.round(m.cumEV)), s1), line('Petrol', months.map((m) => Math.round(m.cumPetrol)), s2)] },
+      data: { labels: lab, datasets: [line('Your EV', months.map((m) => Math.round(m.cumEV)), s1, { fill: 'origin', backgroundColor: fade(s1, 0.3) }), line('Petrol', months.map((m) => Math.round(m.cumPetrol)), s2)] },
       options: base('€', (v) => '€' + Math.round(v).toLocaleString('en-IE')),
     }));
 
     charts.push(new Chart($('#cSeason'), {
       type: 'bar',
-      data: { labels: MONTHS, datasets: [{ label: 'km/kWh', data: c.season.map((s) => (s.kmPerKWh == null ? null : +s.kmPerKWh.toFixed(2))), backgroundColor: s1, borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 22 }] },
+      data: { labels: MONTHS, datasets: [{ label: 'km/kWh', data: c.season.map((s) => (s.kmPerKWh == null ? null : +s.kmPerKWh.toFixed(2))), backgroundColor: barGrad(s1), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: 'bottom', maxBarThickness: 22 }] },
       options: base('km/kWh', (v) => Number(v).toFixed(1)),
     }));
 
@@ -650,14 +816,14 @@
   // ================= Shell =================
   function renderSync() {
     const el = $('#syncState'), s = S.sync;
-    el.className = s.state === 'error' ? 'error' : '';
+    el.className = s.state === 'error' ? 'error' : S.dev.token && s.state === 'ok' ? 'ok' : '';
     el.textContent = !S.dev.token ? 'Not synced' : s.state === 'ok' ? 'Synced ' + (s.at ? s.at.toTimeString().slice(0, 5) : '') : s.message;
   }
   function renderBadge() {
     const g = M.findGaps(S.view(), S.settings());
     const n = g.gaps.filter((x) => x.important).length + (g.unlogged ? 1 : 0) + M.findDuplicates(S.sessions()).length;
     const b = document.querySelector('#nav [data-v="gaps"]');
-    b.innerHTML = 'Gaps' + (n ? `<span class="badge">${n}</span>` : '');
+    b.innerHTML = svgI('gaps') + '<span>Gaps</span>' + (n ? `<span class="badge">${n}</span>` : '');
   }
   function render() {
     renderSync(); renderBadge();
@@ -688,6 +854,7 @@
     }
     return n;
   }
+  document.querySelectorAll('#nav button').forEach((b) => { if (ICON[b.dataset.v]) b.innerHTML = svgI(b.dataset.v) + `<span>${esc(b.textContent)}</span>`; });
   const tidied = tidyNames();
   render();
   if (tidied) setTimeout(() => toast(`Tidied ${tidied} supplier or location name${tidied === 1 ? '' : 's'}`), 1200);
