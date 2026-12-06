@@ -14,8 +14,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.5.0';
+  const APP_VERSION = '1.6.0';
   const CHANGELOG = [
+    ['1.6.0', '2026-12-06', ['Close a gap when the real data can\'t be found: use the estimate and close, or close and leave blank', 'Closed gaps are listed on the Gaps page and can be reopened', 'Dashboard warnings ignore closed gaps']],
     ['1.5.0', '2026-12-06', ['Undo straight after deleting a charge', 'Recently deleted list at the foot of Sessions, with Restore', 'Charges deleted by earlier versions can be found in your Gist version history and restored']],
     ['1.4.0', '2026-12-06', ['Screenshot reading tightened: the app\'s session ID is matched first, supplier names are standardised (ESB, ESB ecars and ecar connect are one supplier), and locations are mapped to the names you already use', 'Sessions are cross-checked against the totals printed on the screen, with an automatic second read if they do not add up', 'Sanity checks (date, kWh, price per kWh); doubtful rows are left unticked', 'Undo the last screenshot import', 'Duplicate finder on the Gaps page, with merge', 'Supplier and location names written by earlier versions are tidied automatically']],
     ['1.3.0', '2026-12-06', ['Gaps are re-checked every time you save a charge, screenshot or odometer reading, with a summary of what closed', 'Odometer estimates no longer guess beyond your latest reading: add a reading to unlock them', 'The unlogged-period warning clears once the missing charges are added']],
@@ -118,8 +119,10 @@
     const L = c.last12, P = c.prev12, life = c.life;
     const missing = g.gaps.filter((x) => x.important).length;
     let banner = '';
-    if (L.missingCost || missing) {
-      banner = `<div class="banner">${L.missingCost ? `${L.missingCost} charge${L.missingCost > 1 ? 's' : ''} in the last 12 months ${L.missingCost > 1 ? 'have' : 'has'} no cost, so recent spend and cost per 100 km read low. ` : ''}<a href="#" data-go="gaps">Fill ${missing} gap${missing === 1 ? '' : 's'}</a></div>`;
+    const yAgo = new Date(Date.now() - 365 * 86400000);
+    const openNoCost = g.gaps.filter((x) => x.missing.includes('cost') && M.toDate(x.session.start) >= yAgo).length;
+    if (openNoCost || missing) {
+      banner = `<div class="banner">${openNoCost ? `${openNoCost} charge${openNoCost > 1 ? 's' : ''} in the last 12 months ${openNoCost > 1 ? 'have' : 'has'} no cost, so recent spend and cost per 100 km read low. ` : ''}<a href="#" data-go="gaps">Fill ${missing} gap${missing === 1 ? '' : 's'}</a></div>`;
     }
     if (g.daysSinceLast > 21) banner += `<div class="banner">Last charge logged ${g.daysSinceLast} days ago (${fmtDate(c.last.toISOString())}). <a href="#" data-go="add">Add recent charges</a></div>`;
 
@@ -520,33 +523,44 @@
       ${dupHtml}
       ${g.unlogged ? `<div class="banner">Your odometer reached ${n0(g.unlogged.toKm)} km, but the last logged charge was at ${n0(g.unlogged.fromKm)} km (${fmtDate(g.unlogged.since.toISOString())}). That's about ${g.unlogged.estCharges} charge${g.unlogged.estCharges === 1 ? '' : 's'} missing. Screenshot your recent history in each app and <a href="#" data-go="add">add them</a>.</div>` : ''}
       <div class="card"><b>${imp.length} charge${imp.length === 1 ? '' : 's'} with missing figures.</b>
-        <p class="muted small" style="margin:6px 0 0">Best fix: find the session in the supplier's app and upload a screenshot, which fills in the real figures. If it's no longer there, apply the estimate. Estimates are shaded wherever they appear, so you can always tell them apart. ${g.perPct.value ? `Your charges typically put in ${(g.perPct.value * 100).toFixed(1)} kWh per full battery (from ${g.perPct.n} complete sessions).` : ''}</p>
-        ${imp.some((x) => Object.keys(x.fix).length) ? '<div class="row"><button class="btn" id="applyAll">Apply all estimates</button></div>' : ''}
+        <p class="muted small" style="margin:6px 0 0">Best fix: find the session in the supplier's app and upload a screenshot, which fills in the real figures. If it's no longer there, use the options below. Estimates are shaded wherever they appear, so you can always tell them apart. ${g.perPct.value ? `Your charges typically put in ${(g.perPct.value * 100).toFixed(1)} kWh per full battery (from ${g.perPct.n} complete sessions).` : ''}</p>
+        ${imp.length ? `<p class="small" style="margin:10px 0 0"><b>Can't find the real data?</b> <i>Use estimate and close</i> fills in the estimate (kept shaded) and stops flagging the charge. <i>Close, leave blank</i> stops flagging it without filling anything in, so it adds nothing to your costs. You can reopen either later.</p>
+        <div class="row">${imp.some((x) => Object.keys(x.fix).length) ? '<button class="btn primary" id="applyAll">Use all estimates and close all</button>' : ''}<button class="btn" id="closeAll">Close all, leave blank</button></div>` : ''}
       </div>
       ${imp.map((x) => `<div class="card gap" data-id="${esc(x.id)}">
         <h4>${fmtDate(x.session.start)}${x.session.supplier ? ' · ' + esc(x.session.supplier) : ''}${x.session.odoKm != null ? ' · ' + n0(x.session.odoKm) + ' km' : ''}</h4>
         <div class="chips">${x.missing.map((m) => `<span class="${m === 'times' ? '' : 'imp'}">${label[m]}</span>`).join('')}</div>
         ${Object.keys(x.fix).length ? `<div class="small">Suggested: ${Object.entries(x.fix).map(([k, v]) => `<b>${k === 'cost' ? eur(v) : k === 'kWh' ? n1(v, 1) + ' kWh' : k === 'odoKm' ? n0(v) + ' km' : fmtDate(v)}</b>`).join(', ')}<div class="muted">${x.why.map(esc).join('; ')}</div></div>` : `<div class="small muted">${x.why.length ? x.why.map(esc).join('; ') : 'No estimate possible. Fill this in from the app or your bank statement.'}</div>`}
-        <div class="row">${Object.keys(x.fix).length ? '<button class="btn primary" data-apply>Apply estimate</button>' : ''}<button class="btn" data-edit>Edit</button></div>
+        <div class="row">${Object.keys(x.fix).length ? '<button class="btn primary" data-applyclose>Use estimate and close</button>' : ''}<button class="btn" data-close>Close, leave blank</button><button class="btn" data-edit>Edit</button></div>
       </div>`).join('')}
+      ${g.closed.length ? `<details class="card"><summary>${g.closed.length} closed gap${g.closed.length === 1 ? '' : 's'}</summary><p class="muted small">You closed these because the real figures can't be found. They are no longer flagged. Reopen one if you find the data.</p>
+        ${g.closed.map((x) => `<div class="row" style="margin:4px 0"><div class="small" style="flex:1">${fmtDate(x.session.start)} · ${esc(x.session.supplier || 'Unknown supplier')}${x.session.odoKm != null ? ' · ' + n0(x.session.odoKm) + ' km' : ''} <span class="muted">· still blank: ${x.missing.filter((m) => m !== 'times').map((m) => label[m]).join(', ').replace(/No /g, '') || 'nothing'}</span></div><button class="btn" data-reopen="${esc(x.id)}" style="padding:4px 10px">Reopen</button></div>`).join('')}</details>` : ''}
       ${timesOnly.length ? `<details class="card"><summary>${timesOnly.length} charges have a date but no start and end times</summary><p class="muted small">Times only matter for charging speed. Add them if the app still shows them; otherwise leave them.</p>
         ${timesOnly.map((x) => `<div class="row" style="margin:4px 0">${fmtDate(x.session.start)} · ${esc(x.session.supplier || '')} <button class="btn" data-editid="${esc(x.id)}" style="margin-left:auto;padding:4px 10px">Edit</button></div>`).join('')}</details>` : ''}`;
     const merge = (d) => { S.upsertSession(M.mergeDuplicate(d.keep, d.drop)); S.deleteSession(d.drop.id); };
     el.querySelectorAll('[data-merge]').forEach((b) => b.addEventListener('click', () => { merge(dups[+b.dataset.merge]); toast('Merged'); }));
     if ($('#mergeAll')) $('#mergeAll').addEventListener('click', () => { if (confirm(`Merge all ${dups.length} duplicates?`)) { dups.forEach(merge); toast('Merged'); } });
-    const apply = (x) => {
+    const apply = (x, close) => {
       const s = { ...x.session, ...x.fix, estimated: [...new Set([...(x.session.estimated || []), ...Object.keys(x.fix)])] };
+      if (close) s.gapClosed = true;
       S.upsertSession(s);
     };
+    const undoGap = (orig) => ({ label: 'Undo', run: () => { S.upsertSession({ ...orig }); toast('Undone'); } });
+    el.querySelectorAll('[data-reopen]').forEach((b) => b.addEventListener('click', () => { const s = S.sessions().find((y) => y.id === b.dataset.reopen); const r = { ...s }; delete r.gapClosed; S.upsertSession(r); toast('Reopened'); }));
+    const ca = $('#closeAll'); if (ca) ca.addEventListener('click', () => {
+      if (!confirm(`Close all ${imp.length} gaps without filling anything in? You can reopen them later.`)) return;
+      imp.forEach((x) => S.upsertSession({ ...x.session, gapClosed: true })); toast('Gaps closed');
+    });
     el.querySelectorAll('.gap').forEach((card) => {
       const x = imp.find((y) => y.id === card.dataset.id);
-      const a = $('[data-apply]', card); if (a) a.addEventListener('click', () => { apply(x); toast('Estimate applied'); });
+      const a = $('[data-applyclose]', card); if (a) a.addEventListener('click', () => { apply(x, true); toast('Estimate used, gap closed', undoGap(x.session)); });
+      $('[data-close]', card).addEventListener('click', () => { S.upsertSession({ ...x.session, gapClosed: true }); toast('Gap closed', undoGap(x.session)); });
       $('[data-edit]', card).addEventListener('click', () => { editing = x.id; sessYear = M.toDate(x.session.start)?.getFullYear() ?? 'No date'; show('sessions'); });
     });
     el.querySelectorAll('[data-editid]').forEach((b) => b.addEventListener('click', () => { const s = S.sessions().find((y) => y.id === b.dataset.editid); editing = s.id; sessYear = M.toDate(s.start).getFullYear(); show('sessions'); }));
     const all = $('#applyAll'); if (all) all.addEventListener('click', () => {
-      if (!confirm('Apply every suggested estimate? You can still overwrite any of them later.')) return;
-      imp.filter((x) => Object.keys(x.fix).length).forEach(apply); toast('Estimates applied');
+      if (!confirm('Use every suggested estimate and close those gaps? Estimates stay shaded and you can overwrite or reopen them later.')) return;
+      imp.filter((x) => Object.keys(x.fix).length).forEach((x) => apply(x, true)); toast('Estimates used, gaps closed');
     });
   }
 

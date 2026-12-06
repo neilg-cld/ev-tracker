@@ -202,7 +202,7 @@
     const rows = derive(data.sessions, settings);
     const pts = odoPoints(rows.map((r) => r.s), data.odometerReadings);
     const perPct = kWhPerPct(rows);
-    const gaps = [];
+    const gaps = [], closed = [];
     rows.forEach((r, i) => {
       const s = r.s, fix = {}, why = [], missing = [];
       if (!r.date) {
@@ -232,7 +232,8 @@
         }
       }
       if (r.date && s.start && s.start.length === 10) missing.push('times');
-      if (missing.length) gaps.push({ id: s.id, session: s, missing, fix, why, important: missing.some((m) => m !== 'times') });
+      if (missing.length && s.gapClosed) closed.push({ id: s.id, session: s, missing, fix });
+      else if (missing.length) gaps.push({ id: s.id, session: s, missing, fix, why, important: missing.some((m) => m !== 'times') });
     });
     // Unlogged period: odometer reading later than the last session
     const lastSession = rows.filter((r) => num(r.s.odoKm) != null).pop();
@@ -245,7 +246,7 @@
     }
     const lastDated = rows.filter((r) => r.date).pop();
     const daysSinceLast = lastDated ? Math.floor((now - lastDated.date) / DAY) : null;
-    return { gaps, perPct, unlogged, daysSinceLast };
+    return { gaps, closed, perPct, unlogged, daysSinceLast };
   }
 
 
