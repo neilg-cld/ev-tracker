@@ -14,8 +14,9 @@
   const NUMERIC = ['odoKm', 'startPct', 'endPct', 'kWh', 'cost'];
 
   // Bump APP_VERSION and add a CHANGELOG entry (newest first) with every release.
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
   const CHANGELOG = [
+    ['1.3.0', '2026-12-06', ['Gaps are re-checked every time you save a charge, screenshot or odometer reading, with a summary of what closed', 'Odometer estimates no longer guess beyond your latest reading: add a reading to unlock them', 'The unlogged-period warning clears once the missing charges are added']],
     ['1.2.0', '2026-12-06', ['Version number and What\'s new in Settings', 'One-tap backup download from Settings and the dashboard footer', 'You are told when the app has been updated']],
     ['1.1.0', '2026-12-06', ['Reads long scrolling history screenshots (e.g. Applegreen Charge history)', 'Each session is matched to your charges: fills gaps, new, differs or already recorded', 'Review list with tick boxes before anything is saved', 'Session IDs from the apps are stored, so re-importing never duplicates']],
     ['1.0.0', '2026-12-06', ['First release: dashboard, charts, year and supplier tables', 'Add charges by hand or from screenshots', 'Gap finder with estimates', 'Sync across devices through a secret GitHub Gist']],
@@ -26,6 +27,35 @@
     a.download = `ev-tracker-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     S.setDevice({ lastBackup: new Date().toISOString() });
+  }
+
+  // ---- Gap re-check after new data ----
+  function gapSnapshot() {
+    const g = M.findGaps(S.view(), S.settings());
+    const m = new Map(), fx = new Map();
+    g.gaps.filter((x) => x.important).forEach((x) => { m.set(x.id, x.missing.filter((f) => f !== 'times')); fx.set(x.id, Object.keys(x.fix).length); });
+    return { m, fx, unlogged: g.unlogged };
+  }
+  let gapReport = '';
+  function recheckGaps(before) {
+    const after = gapSnapshot();
+    let closed = 0, narrowed = 0, opened = 0, newEst = 0;
+    before.m.forEach((miss, id) => {
+      const now = after.m.get(id);
+      if (!now) closed++; else if (now.length < miss.length) narrowed++;
+      else if (after.fx.get(id) > before.fx.get(id)) newEst++;
+    });
+    after.m.forEach((_, id) => { if (!before.m.has(id)) opened++; });
+    const unloggedClosed = before.unlogged && !after.unlogged;
+    const bits = [];
+    if (closed) bits.push(`${closed} gap${closed === 1 ? '' : 's'} closed`);
+    if (narrowed) bits.push(`${narrowed} partly filled`);
+    if (unloggedClosed) bits.push('the unlogged period since your last charge is now covered');
+    if (newEst) bits.push(`${newEst} now ha${newEst === 1 ? 's an estimate' : 've estimates'} you can apply`);
+    if (opened) bits.push(`${opened} new charge${opened === 1 ? '' : 's'} need${opened === 1 ? 's' : ''} an odometer reading or battery %`);
+    const left = after.m.size + (after.unlogged ? 1 : 0);
+    gapReport = `Gaps re-checked: ${bits.length ? bits.join(', ') + '. ' : 'no change. '}${left ? `${left} still open. <a href="#" data-go="gaps">Review gaps</a>` : 'No gaps left.'}`;
+    return gapReport;
   }
 
   let view = 'dash';
@@ -270,8 +300,10 @@
       e.preventDefault();
       const s = readForm(form, original);
       if (s.startPct != null && s.endPct != null && s.endPct < s.startPct) { toast('End battery % is lower than start'); return; }
+      const before = gapSnapshot();
       const rec = S.upsertSession(s);
-      toast('Saved');
+      recheckGaps(before);
+      toast(view === 'add' ? 'Saved' : 'Saved. ' + gapReport.replace(/<[^>]+>/g, '').replace(/ Review gaps$/, ''));
       onDone && onDone(rec);
     });
     const del = $('[data-delete]', form);
@@ -287,6 +319,7 @@
     const last = M.ordered(S.sessions()).filter((s) => s.start).pop() || {};
     const draft = { supplier: last.supplier, location: last.location, start: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) };
     el.innerHTML = `
+      ${gapReport ? `<div class="banner">${gapReport}</div>` : ''}
       <div class="card">
         <h2>From your charging app</h2>
         <p class="muted small">Take a screenshot of the session receipt or history screen in ESB, EZO, GoCharge or Applegreen, then choose it here. Long scrolling screenshots of your whole history work best. You can pick several at once, and you'll check every figure before anything is saved.</p>
@@ -305,10 +338,12 @@
     wireForm($('.sform', el), draft, () => renderAdd());
     $('#odoForm').addEventListener('submit', (e) => {
       e.preventDefault(); const f = new FormData(e.target);
-      S.addReading({ date: f.get('date'), odoKm: Number(f.get('odoKm')) }); toast('Reading saved'); renderAdd();
+      const before = gapSnapshot();
+      S.addReading({ date: f.get('date'), odoKm: Number(f.get('odoKm')) }); recheckGaps(before); toast('Reading saved'); renderAdd();
     });
     $('#shots').addEventListener('change', async (e) => {
       const files = e.target.files; if (!files.length) return;
+      gapReport = '';
       $('#readStatus').textContent = `Reading ${files.length} screenshot${files.length > 1 ? 's' : ''}…`;
       try {
         const found = await R.read(files, S.dev.anthropicKey, knownSuppliers());
@@ -351,6 +386,7 @@
     </div>`;
     $('#dropRead').addEventListener('click', () => { pending = []; $('#readStatus').textContent = ''; renderReview(); });
     $('#saveRead').addEventListener('click', () => {
+      const before = gapSnapshot();
       let saved = 0;
       items.forEach((x, i) => {
         const cb = $(`input[data-i="${i}"]`, box);
@@ -363,7 +399,8 @@
           S.upsertSession({ ...c.match, extId: c.merged.extId }); // remember the app's ID so a re-import matches exactly
         }
       });
-      pending = []; $('#readStatus').textContent = '';
+      pending = [];
+      recheckGaps(before);
       toast(`Saved ${saved} charge${saved === 1 ? '' : 's'}`);
       renderAdd();
     });
@@ -417,7 +454,7 @@
       ${imp.map((x) => `<div class="card gap" data-id="${esc(x.id)}">
         <h4>${fmtDate(x.session.start)}${x.session.supplier ? ' · ' + esc(x.session.supplier) : ''}${x.session.odoKm != null ? ' · ' + n0(x.session.odoKm) + ' km' : ''}</h4>
         <div class="chips">${x.missing.map((m) => `<span class="${m === 'times' ? '' : 'imp'}">${label[m]}</span>`).join('')}</div>
-        ${Object.keys(x.fix).length ? `<div class="small">Suggested: ${Object.entries(x.fix).map(([k, v]) => `<b>${k === 'cost' ? eur(v) : k === 'kWh' ? n1(v, 1) + ' kWh' : k === 'odoKm' ? n0(v) + ' km' : fmtDate(v)}</b>`).join(', ')}<div class="muted">${x.why.map(esc).join('; ')}</div></div>` : '<div class="small muted">No estimate possible. Fill this in from the app or your bank statement.</div>'}
+        ${Object.keys(x.fix).length ? `<div class="small">Suggested: ${Object.entries(x.fix).map(([k, v]) => `<b>${k === 'cost' ? eur(v) : k === 'kWh' ? n1(v, 1) + ' kWh' : k === 'odoKm' ? n0(v) + ' km' : fmtDate(v)}</b>`).join(', ')}<div class="muted">${x.why.map(esc).join('; ')}</div></div>` : `<div class="small muted">${x.why.length ? x.why.map(esc).join('; ') : 'No estimate possible. Fill this in from the app or your bank statement.'}</div>`}
         <div class="row">${Object.keys(x.fix).length ? '<button class="btn primary" data-apply>Apply estimate</button>' : ''}<button class="btn" data-edit>Edit</button></div>
       </div>`).join('')}
       ${timesOnly.length ? `<details class="card"><summary>${timesOnly.length} charges have a date but no start and end times</summary><p class="muted small">Times only matter for charging speed. Add them if the app still shows them; otherwise leave them.</p>

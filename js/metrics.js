@@ -38,8 +38,9 @@
     pts.sort((a, b) => a[0] - b[0]);
     return pts;
   }
-  function interp(pts, t) {
+  function interp(pts, t, noExtrapolate) {
     if (!pts.length) return null;
+    if (noExtrapolate && (t < pts[0][0] || t > pts[pts.length - 1][0])) return null;
     if (t <= pts[0][0]) return pts[0][1];
     if (t >= pts[pts.length - 1][0]) return pts[pts.length - 1][1];
     for (let i = 1; i < pts.length; i++) {
@@ -211,7 +212,7 @@
       }
       if (num(s.odoKm) == null) {
         missing.push('odometer');
-        if (r.date) { const v = interp(pts, +r.date); if (v != null) { fix.odoKm = Math.round(v); why.push('odometer estimated from readings either side'); } }
+        if (r.date) { const v = interp(pts, +r.date, true); if (v != null) { fix.odoKm = Math.round(v); why.push('odometer estimated from readings either side'); } else why.push('add an odometer reading dated after this charge and an estimate will appear'); }
       }
       if (!s.supplier) missing.push('supplier');
       if (r.kWh == null) {
@@ -238,7 +239,9 @@
     const lastRead = (data.odometerReadings || []).filter((r) => num(r.odoKm) != null).sort((a, b) => a.odoKm - b.odoKm).pop();
     let unlogged = null;
     if (lastSession && lastRead && lastRead.odoKm > lastSession.s.odoKm + 100) {
-      unlogged = { fromKm: lastSession.s.odoKm, toKm: lastRead.odoKm, since: lastSession.date, estCharges: Math.round((lastRead.odoKm - lastSession.s.odoKm) / 250) };
+      const est = Math.round((lastRead.odoKm - lastSession.s.odoKm) / 250);
+      const loggedSince = lastSession.date ? rows.filter((r) => r.date && r.date > lastSession.date).length : 0;
+      if (loggedSince < est) unlogged = { fromKm: lastSession.s.odoKm, toKm: lastRead.odoKm, since: lastSession.date, estCharges: est - loggedSince };
     }
     const lastDated = rows.filter((r) => r.date).pop();
     const daysSinceLast = lastDated ? Math.floor((now - lastDated.date) / DAY) : null;
